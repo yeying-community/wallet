@@ -266,7 +266,7 @@ test('MPC 签名入口会启动 wire sign 状态机', async () => {
     assert.deepEqual(input.keyShareRef.completeKeyShare, { secret: 'complete-local-share' });
     assert.deepEqual(input.payload, {
       message: 'hello',
-      messageHex: '0x68656c6c6f'
+      messageHex: ethers.hashMessage('hello')
     });
   });
 
@@ -280,7 +280,7 @@ test('MPC 签名入口会启动 wire sign 状态机', async () => {
   assert.equal(requests[0].status, 'completed');
   assert.deepEqual(requests[0].payload, {
     message: 'hello',
-    messageHex: '0x68656c6c6f'
+    messageHex: ethers.hashMessage('hello')
   });
 });
 
@@ -545,7 +545,7 @@ test('MPC 签名前会同步远端 sign request 并传给 TSS engine', async () 
     return new Response(JSON.stringify({
       code: 0,
         data: {
-        id: body.signRequestId,
+        id: body.id,
         walletId: body.walletId,
         sessionId: body.sessionId,
         initiator: '0x1111111111111111111111111111111111111111',
@@ -564,7 +564,7 @@ test('MPC 签名前会同步远端 sign request 并传给 TSS engine', async () 
     assert.ok(input.requestId);
     assert.deepEqual(input.payload, {
       message: 'hello',
-      messageHex: '0x68656c6c6f'
+      messageHex: ethers.hashMessage('hello')
     });
   });
 
@@ -582,12 +582,12 @@ test('MPC 签名前会同步远端 sign request 并传给 TSS engine', async () 
     assert.equal(requests[0].body.payloadType, 'message');
     assert.deepEqual(requests[0].body.payload, {
       message: 'hello',
-      messageHex: '0x68656c6c6f'
+      messageHex: ethers.hashMessage('hello')
     });
     assert.ok(requests[0].body.payloadHash);
-    assert.ok(requests[0].body.signRequestId);
+    assert.ok(requests[0].body.id);
     assert.ok(requests[0].body.signature.startsWith('signed:'));
-    const signRequest = await getMpcSignRequest(requests[0].body.signRequestId);
+    const signRequest = await getMpcSignRequest(requests[0].body.id);
     assert.equal(signRequest.status, 'completed');
     assert.equal(signRequest.signature, '0xmpcsig');
   } finally {

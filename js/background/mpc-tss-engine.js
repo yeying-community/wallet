@@ -31,6 +31,18 @@ export class MpcTssStateMachineAdapter {
   }
 
   async startSign({ sessionId, requestId = '', senderIndex, parties, payload, keyShareRef, maxSteps, password } = {}) {
+    if (this._signStart) return await this._signStart;
+    const current = this._sessions.get(sessionId);
+    if (current?.protocol === 'sign' && current.requestId === requestId) return { sent: [], messages: [] };
+    this._signStart = this._startSign({ sessionId, requestId, senderIndex, parties, payload, keyShareRef, maxSteps, password });
+    try {
+      return await this._signStart;
+    } finally {
+      this._signStart = null;
+    }
+  }
+
+  async _startSign({ sessionId, requestId, senderIndex, parties, payload, keyShareRef, maxSteps, password }) {
     const startSign = requireFunction(this._engine, 'startSign');
     const state = await startSign({
       sessionId,

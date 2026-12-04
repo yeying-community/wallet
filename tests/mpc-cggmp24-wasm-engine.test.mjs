@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { ethers } from '../lib/ethers-6.16.esm.min.js';
 import {
   Cggmp24WasmEngine,
   installCggmp24WasmEngine,
@@ -640,6 +641,9 @@ test('Cggmp24WasmEngine delegates aux-info sessions to offscreen engine proxy', 
 });
 
 test('Cggmp24WasmEngine drives signing sessions through the TSS adapter contract', async () => {
+  const signer = new ethers.Wallet('0x' + '01'.repeat(32));
+  const digest = ethers.hashMessage('threshold signature');
+  const signature = signer.signingKey.sign(digest);
   class FakeSigningSession {
     constructor(sessionId, requestId, senderIndex, partiesJson, keyShareJson, messageHex) {
       this.sessionId = sessionId;
@@ -656,7 +660,7 @@ test('Cggmp24WasmEngine drives signing sessions through the TSS adapter contract
       if (this.seenMessage) {
         this.result = {
           signature: { r: 'r1', s: 's1' },
-          signatureHex: '0x' + '11'.repeat(64),
+          signatureHex: signature.serialized.slice(0, -2),
         };
       }
       return JSON.stringify({
@@ -713,13 +717,19 @@ test('Cggmp24WasmEngine drives signing sessions through the TSS adapter contract
     },
   });
 
+  await assert.rejects(() => adapter.startSign({
+    sessionId: 'session-sign', requestId: 'request-1', senderIndex: 1, parties: [0, 1],
+    payload: { message: 'different message', messageHex: digest },
+    keyShareRef: { completeKeyShare: {} },
+  }), /MPC_SIGNING_DIGEST_MISMATCH/);
+
   await adapter.startSign({
     sessionId: 'session-sign',
     requestId: 'request-1',
     senderIndex: 1,
     parties: [0, 1],
-    payload: { messageHex: '0x1234' },
-    keyShareRef: { completeKeyShare: { core: 'core-share', aux: 'aux-info' } },
+    payload: { message: 'threshold signature', messageHex: digest },
+    keyShareRef: { address: signer.address, completeKeyShare: { core: 'core-share', aux: 'aux-info' } },
   });
 
   assert.deepEqual(sent[0], {
@@ -749,7 +759,7 @@ test('Cggmp24WasmEngine drives signing sessions through the TSS adapter contract
   assert.deepEqual(await adapter.getResult({ sessionId: 'session-sign' }), {
     status: 'completed',
     signature: { r: 'r1', s: 's1' },
-    signatureHex: '0x' + '11'.repeat(64),
+    signatureHex: signature.serialized,
     requestId: 'request-1',
   });
 });

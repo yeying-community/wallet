@@ -123,7 +123,7 @@ export class MpcCoordinatorClient {
   async completeSignRequest(requestId, payload, signature = {}) {
     return this.request(`/api/v1/public/mpc/sign-requests/${requestId}/complete`, {
       method: 'POST',
-      body: { ...payload, ...signature }
+      body: { ...payload, actionSignature: signature }
     });
   }
 

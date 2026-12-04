@@ -1,3 +1,22 @@
+import { ethers } from '../../lib/ethers-6.16.esm.min.js';
+
+// Each participant derives the EVM digest from the request it received.
+function signingDigest(payload) {
+  let digest;
+  if (payload?.transaction) {
+    digest = ethers.Transaction.from(payload.transaction).unsignedHash;
+  } else if (payload?.domain && payload?.types && payload?.value) {
+    digest = ethers.TypedDataEncoder.hash(payload.domain, payload.types, payload.value);
+  } else if (typeof payload?.message === 'string') {
+    const message = payload.message;
+    digest = ethers.hashMessage(ethers.isHexString(message, true) ? ethers.getBytes(message) : message);
+  } else {
+    throw new Error('MPC_SIGNING_PAYLOAD_REQUIRED');
+  }
+  if (digest !== payload.messageHex) throw new Error('MPC_SIGNING_DIGEST_MISMATCH');
+  return digest;
+}
+
 const REQUIRED_WASM_EXPORTS = [
   'Cggmp24ThresholdKeygenSession',
   'Cggmp24AuxInfoSession',
@@ -199,16 +218,7 @@ export class Cggmp24WasmEngine {
     if (!keyShare) {
       throw new Error('MPC_CGGMP24_COMPLETE_KEY_SHARE_REQUIRED');
     }
-    const messageHex = String(
-      payload?.messageHex
-      || payload?.dataHex
-      || payload?.transactionHash
-      || payload?.hash
-      || ''
-    ).trim();
-    if (!messageHex) {
-      throw new Error('MPC_CGGMP24_SIGNING_MESSAGE_HEX_REQUIRED');
-    }
+    const messageHex = signingDigest(payload);
     const Session = requireExport(this._wasm, 'Cggmp24SigningSession');
     const normalizedRequestId = String(requestId || '');
     const seedHex = generateSeedHex();
@@ -409,12 +419,17 @@ export class Cggmp24WasmEngine {
       };
     }
     if (sessionState.protocol === 'sign') {
-      return {
-        status: 'completed',
-        signature: result.signature,
-        signatureHex: result.signatureHex,
-        requestId: sessionState.requestId,
-      };
+      const address = sessionState.keyShareRef.address
+        || this.coreKeySharePublicMaterial(sessionState.keyShareRef.share).ethereumAddress;
+      const digest = sessionState.payload.messageHex;
+      // CGGMP24 returns canonical r || s without an Ethereum recovery byte.
+      for (const suffix of ['1b', '1c']) {
+        const signatureHex = result.signatureHex + suffix;
+        if (ethers.recoverAddress(digest, signatureHex).toLowerCase() === address.toLowerCase()) {
+          return { status: 'completed', signature: result.signature, signatureHex, requestId: sessionState.requestId };
+        }
+      }
+      throw new Error('MPC_SIGNATURE_ADDRESS_MISMATCH');
     }
     const material = this.coreKeySharePublicMaterial(result);
     const publicKey = String(material.compressedPublicKeyHex || '').trim();
@@ -462,7 +477,7 @@ export class Cggmp24WasmEngine {
     return {
       ...cloneJson(persistable),
       engine: 'cggmp24',
-      version: 1,
+      version: sessionState.protocol === 'sign' ? 2 : 1,
       persistable: Boolean(sessionState.seedHex && sessionState.seeded),
       requiresEngineImport: true,
       updatedAt: Date.now()
@@ -575,13 +590,10 @@ export class Cggmp24WasmEngine {
         || snapshot.keyShareRef?.keyShare
         || snapshot.keyShareRef?.share
         || null;
-      const messageHex = String(
-        snapshot.payload?.messageHex
-        || snapshot.payload?.dataHex
-        || snapshot.payload?.transactionHash
-        || snapshot.payload?.hash
-        || ''
-      ).trim();
+      // Older signing snapshots used SHA-256 on the input. Never replay their
+      // randomness under a different signing digest.
+      if (snapshot.version !== 2) throw new Error('MPC_SIGNING_SNAPSHOT_VERSION_MISMATCH');
+      const messageHex = signingDigest(snapshot.payload);
       const wasmSession = createSessionWithSeed(
         Session,
         [

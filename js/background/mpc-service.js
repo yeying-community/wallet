@@ -43,6 +43,7 @@ import { getCachedPassword } from './password-cache.js';
 import { ensureTargetUcanToken } from './target-ucan-manager.js';
 import {
   getCoordinatorSigningAccount,
+  isMpcAccount,
   getUnlockedCoordinatorSigningAccount
 } from './coordinator-signing-account.js';
 import {
@@ -179,6 +180,7 @@ class MpcService {
     this._streamCursors = new Map();
     this._exportInFlight = false;
     this._keygenStarts = new Set();
+    this._wireTicks = new Map();
     this._wireSessionCursors = new Map();
     this._wireSessionAdapters = new Map();
     this._wireSessionPumps = new Map();
@@ -790,8 +792,8 @@ class MpcService {
       changed = true;
     };
 
-    if (MPC_SESSION_ACTIVE_STATUSES.has(status) && next.status !== 'active') {
-      next.status = 'active';
+    if (MPC_SESSION_ACTIVE_STATUSES.has(status) && !['active', 'keygen_completed'].includes(next.status)) {
+      next.status = 'keygen_completed';
       changed = true;
     } else if (
       hasLocalKeygenMaterial
@@ -1049,7 +1051,8 @@ class MpcService {
   }
 
   async _resolveLocalParticipantId(session) {
-    const account = await getSelectedAccount();
+    const selected = await getSelectedAccount();
+    const account = isMpcAccount(selected) ? await getCoordinatorSigningAccount() : selected;
     const address = String(account?.address || '').trim();
     if (!address) return '';
     const participants = this._normalizeParticipantIds(session?.participants || []);
@@ -1181,11 +1184,12 @@ class MpcService {
       shareVersion,
       engine: 'cggmp24',
       signingStatus: 'unavailable',
-      signingUnavailableReason: 'MPC_CGGMP24_SIGNING_STATE_MACHINE_NOT_IMPLEMENTED',
+      signingUnavailableReason: 'MPC_COMPLETE_KEY_SHARE_NOT_FOUND',
       createdAt: now,
       updatedAt: now
     };
     const existingShare = await getMpcKeyShare(shareRecord.id);
+    if (existingShare?.completeKeyShare || existingShare?.auxInfoStatus === 'completed') return null;
     const alreadyCompleted = String(session?.status || '').trim() === 'keygen_completed'
       && String(wallet?.status || '').trim() === 'keygen_completed'
       && existingShare?.share;
@@ -1203,7 +1207,7 @@ class MpcService {
       shareVersion,
       engine: 'cggmp24',
       signingStatus: 'unavailable',
-      signingUnavailableReason: 'MPC_CGGMP24_SIGNING_STATE_MACHINE_NOT_IMPLEMENTED'
+      signingUnavailableReason: 'MPC_COMPLETE_KEY_SHARE_NOT_FOUND'
     };
     const nextSession = {
       ...session,
@@ -1230,7 +1234,7 @@ class MpcService {
       shareVersion,
       participants: this._normalizeParticipantIds(session?.participants || wallet?.participants || []),
       signingStatus: 'unavailable',
-      signingUnavailableReason: 'MPC_CGGMP24_SIGNING_STATE_MACHINE_NOT_IMPLEMENTED',
+      signingUnavailableReason: 'MPC_COMPLETE_KEY_SHARE_NOT_FOUND',
       updatedAt: now
     };
     await saveMpcWallet(nextWallet);
@@ -1326,21 +1330,14 @@ class MpcService {
       logMpcDebug('aux-info:start-reused-inflight', { sessionId, walletId, participantIndex, requestId });
       return await existing;
     }
+    const pumpKey = this._buildWireSessionKey({ sessionId, recipientIndex: participantIndex, protocol: 'aux-info' });
+    if (this._wireSessionPumps.has(pumpKey)) return { resumed: true };
     const promise = this._startAuxInfoAfterWireKeygenImpl(options);
     this._auxInfoStartsInFlight.set(lockKey, promise);
     try {
-      const result = await promise;
-      // A timed-out start is still running in the background. Keep the lock so
-      // polling cannot create a second WASM protocol session.
-      if (result?.pending === true || result?.timedOut === true) {
-        return result;
-      }
-      this._auxInfoStartsInFlight.delete(lockKey);
-      return result;
+      return await promise;
     } finally {
-      if (this._auxInfoStartsInFlight.get(lockKey) === promise && !this._auxInfoStartsInFlight.has(lockKey)) {
-        this._auxInfoStartsInFlight.delete(lockKey);
-      }
+      this._auxInfoStartsInFlight.delete(lockKey);
     }
   }
 
@@ -1938,7 +1935,7 @@ class MpcService {
     return { session: nextSession, wallet: nextWallet, keyShare: shareRecord };
   }
 
-  async _handleWireSignResult({ session, participantId, requestId, result } = {}) {
+  async _handleWireSignResult({ session, participantId, requestId, result, password } = {}) {
     const output = result && typeof result === 'object' ? result : {};
     const status = String(output.status || '').trim().toLowerCase();
     if (status !== 'completed') {
@@ -1995,7 +1992,6 @@ class MpcService {
         requestId: signRequestId,
         participantId: localParticipantId,
         signature,
-        signatureHex: signatureHex || undefined,
         result: output
       };
       const actionSignature = await this._createCoordinatorActionSignature({
@@ -2369,11 +2365,12 @@ class MpcService {
     };
   }
 
-  _buildWireSessionKey({ sessionId, recipientIndex, protocol = '' } = {}) {
+  _buildWireSessionKey({ sessionId, recipientIndex, protocol = '', requestId = '' } = {}) {
     return [
       String(sessionId || '').trim(),
       String(recipientIndex ?? '').trim(),
-      String(protocol || '').trim()
+      String(protocol || '').trim(),
+      ...(protocol === 'sign' && requestId ? [requestId] : [])
     ].join(':');
   }
 
@@ -2740,7 +2737,7 @@ class MpcService {
 
   _getWireSessionAdapter({ sessionId, recipientIndex, protocol = '', requestId = '', adapter } = {}) {
     if (adapter) return adapter;
-    const key = this._buildWireSessionKey({ sessionId, recipientIndex, protocol });
+    const key = this._buildWireSessionKey({ sessionId, recipientIndex, protocol, requestId });
     let existing = this._wireSessionAdapters.get(key);
     if (!existing) {
       existing = new MpcTssStateMachineAdapter({
@@ -3141,7 +3138,7 @@ class MpcService {
       messageCount: Array.isArray(started?.messages) ? started.messages.length : undefined,
       status: started?.status || ''
     });
-    const cursorKey = this._buildWireSessionKey({ sessionId, recipientIndex: senderIndex, protocol });
+    const cursorKey = this._buildWireSessionKey({ sessionId, recipientIndex: senderIndex, protocol, requestId: options.requestId });
     const firstSentSequence = getFirstSentWireSequence(started);
     if (protocol === 'aux-info' && Number.isFinite(firstSentSequence)) {
       // A global sequence cannot be seeded from our own first message: the
@@ -3179,7 +3176,19 @@ class MpcService {
     const session = options.session || await getMpcSession(sessionId);
     const recipientIndex = await this._resolveLocalParticipantIndex(session, options);
     const protocol = String(options.protocol || session?.type || '').trim();
-    const cursorKey = this._buildWireSessionKey({ sessionId, recipientIndex, protocol });
+    const cursorKey = this._buildWireSessionKey({ sessionId, recipientIndex, protocol, requestId: options.requestId });
+    const pending = this._wireTicks.get(cursorKey);
+    if (pending) return await pending;
+    const tick = this._tickWireSession({ options, sessionId, session, recipientIndex, protocol, cursorKey });
+    this._wireTicks.set(cursorKey, tick);
+    try {
+      return await tick;
+    } finally {
+      this._wireTicks.delete(cursorKey);
+    }
+  }
+
+  async _tickWireSession({ options, sessionId, session, recipientIndex, protocol, cursorKey }) {
     const afterSequence = Number.isFinite(Number(options.afterSequence))
       ? Number(options.afterSequence)
       : (this._wireSessionCursors.get(cursorKey) || 0);
@@ -3187,6 +3196,7 @@ class MpcService {
       sessionId,
       recipientIndex,
       protocol,
+      requestId: options.requestId,
       adapter: options.adapter
     });
     const runner = new MpcWireSessionRunner({
@@ -3312,6 +3322,7 @@ class MpcService {
         session,
         participantId,
         requestId: options.requestId || options.signRequestId,
+        password: options.password,
         result
       });
     }
@@ -4349,11 +4360,14 @@ class MpcService {
       return null;
     }
     const protocol = String(envelope.protocol || message?.type || '').trim();
-    if (!['keygen', 'aux-info', 'sign'].includes(protocol)) {
+    // Aux-info's pump begins after the offscreen worker has generated its primes.
+    // An early peer event must stay in the log until that local session is ready.
+    if (!['keygen', 'sign'].includes(protocol)) {
       return null;
     }
     const requestId = String(
-      envelope?.payload?.requestId
+      envelope?.request_id
+      || envelope?.payload?.requestId
       || envelope?.payload?.signRequestId
       || envelope?.payload?.sign_request_id
       || message?.requestId

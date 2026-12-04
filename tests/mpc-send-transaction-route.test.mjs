@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { ethers } from '../lib/ethers-6.16.esm.min.js';
 
 const store = {};
 const windows = new Map();
@@ -457,7 +458,7 @@ test('routeRequest personal_sign 对 MPC 钱包审批后返回 wire 签名', asy
     assertStart(input) {
       assert.deepEqual(input.payload, {
         message: 'hello',
-        messageHex: '0x68656c6c6f'
+        messageHex: ethers.hashMessage('hello')
       });
     }
   });

@@ -64,10 +64,12 @@ test('MPC coordinator write requests include action signature fields', async () 
     assert.equal(requests.length, 5);
     requests.forEach((request) => {
       assert.equal(request.options.headers.Authorization, 'Bearer ucan-token');
-      assert.equal(request.body.requestId, 'action-1');
-      assert.equal(request.body.timestamp, '1786062000000');
-      assert.equal(request.body.signature, '0xsig');
+      const auth = request.body.actionSignature || request.body;
+      assert.equal(auth.requestId, 'action-1');
+      assert.equal(auth.timestamp, '1786062000000');
+      assert.equal(auth.signature, '0xsig');
     });
+    assert.equal(requests[2].body.signature, '0xmpcsig');
     assert.equal(requests[2].url, 'http://127.0.0.1:8100/api/v1/public/mpc/sign-requests/sign-request-1/complete');
     assert.deepEqual(requests[3].body.message, { id: 'message-1' });
     assert.deepEqual(requests[4].body.message, { protocol_version: 1, engine: 'cggmp24' });

@@ -94,9 +94,10 @@ async function getLatestMpcKeyShare(walletId) {
 
 function normalizeMpcSigningPayload(kind, payload) {
   if (kind === 'message') {
+    const message = String(payload?.message ?? '');
     return {
       ...payload,
-      messageHex: ethers.hexlify(ethers.toUtf8Bytes(String(payload?.message ?? '')))
+      messageHex: ethers.hashMessage(ethers.isHexString(message, true) ? ethers.getBytes(message) : message)
     };
   }
   if (kind === 'transaction') {
@@ -165,7 +166,13 @@ export async function createMpcSignContext(wallet, kind, payload) {
     updatedAt: now
   };
   await saveMpcSignRequest(request);
-  const remoteRequest = await syncMpcSignRequest(wallet, request).catch(() => null);
+  let remoteRequest;
+  try {
+    remoteRequest = await syncMpcSignRequest(wallet, request);
+  } catch (error) {
+    await saveMpcSignRequest({ ...request, status: 'failed', error: error.message, updatedAt: getTimestamp() });
+    throw error;
+  }
   if (remoteRequest && typeof remoteRequest === 'object') {
     const mergedRequest = {
       ...request,
@@ -192,7 +199,6 @@ async function syncMpcSignRequest(wallet, request) {
   const payloadHash = await buildActionPayloadHash(request.payload ?? null);
   const payload = {
     requestId: request.id,
-    signRequestId: request.id,
     walletId: wallet.id,
     sessionId,
     payloadType: request.type,
@@ -209,7 +215,7 @@ async function syncMpcSignRequest(wallet, request) {
     endpoint,
     getToken: async () => token
   });
-  return await client.createSignRequest(payload, signature);
+  return await client.createSignRequest({ ...payload, id: request.id }, signature);
 }
 
 function createPendingMpcSignError(request) {

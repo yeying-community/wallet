@@ -937,6 +937,15 @@ pub struct Cggmp24SigningSession {
     error: Option<String>,
 }
 
+fn evm_signing_digest(message_hex: &str) -> Result<cggmp24::PrehashedDataToSign<Secp256k1>, JsValue> {
+    let hex = message_hex.trim().trim_start_matches("0x");
+    let mut digest = [0u8; 32];
+    hex::decode_to_slice(hex, &mut digest).map_err(to_js_error)?;
+    Ok(cggmp24::PrehashedDataToSign::from_scalar(
+        cggmp24::generic_ec::Scalar::from_be_bytes_mod_order(digest),
+    ))
+}
+
 #[wasm_bindgen]
 impl Cggmp24SigningSession {
     #[wasm_bindgen(constructor)]
@@ -956,15 +965,12 @@ impl Cggmp24SigningSession {
             return Err(JsValue::from_str("INVALID_MPC_PARTICIPANT_INDEX"));
         }
         let key_share: SecpKeyShare = serde_json::from_str(&key_share_json).map_err(to_js_error)?;
-        let message_hex = message_hex.trim().strip_prefix("0x").unwrap_or(message_hex.trim());
-        let message = hex::decode(message_hex).map_err(to_js_error)?;
+        let message_to_sign = Box::leak(Box::new(evm_signing_digest(&message_hex)?));
 
         let eid_bytes = format!("{}:sign:{}:0", session_id, request_id).into_bytes();
         let eid_bytes: &'static [u8] = Box::leak(eid_bytes.into_boxed_slice());
         let parties: &'static [u16] = Box::leak(parties.into_boxed_slice());
         let key_share: &'static SecpKeyShare = Box::leak(Box::new(key_share));
-        let message_to_sign: &'static DataToSign<Secp256k1> =
-            Box::leak(Box::new(DataToSign::<Secp256k1>::digest::<Sha256>(&message)));
         let rng: &'static mut OsRng = Box::leak(Box::new(OsRng));
         let state = signing(
             ExecutionId::new(eid_bytes),
@@ -1005,15 +1011,12 @@ impl Cggmp24SigningSession {
             return Err(JsValue::from_str("INVALID_MPC_PARTICIPANT_INDEX"));
         }
         let key_share: SecpKeyShare = serde_json::from_str(&key_share_json).map_err(to_js_error)?;
-        let message_hex = message_hex.trim().strip_prefix("0x").unwrap_or(message_hex.trim());
-        let message = hex::decode(message_hex).map_err(to_js_error)?;
+        let message_to_sign = Box::leak(Box::new(evm_signing_digest(&message_hex)?));
 
         let eid_bytes = format!("{}:sign:{}:0", session_id, request_id).into_bytes();
         let eid_bytes: &'static [u8] = Box::leak(eid_bytes.into_boxed_slice());
         let parties: &'static [u16] = Box::leak(parties.into_boxed_slice());
         let key_share: &'static SecpKeyShare = Box::leak(Box::new(key_share));
-        let message_to_sign: &'static DataToSign<Secp256k1> =
-            Box::leak(Box::new(DataToSign::<Secp256k1>::digest::<Sha256>(&message)));
         let rng: &'static mut StdRng = Box::leak(Box::new(rng_from_seed_hex(&seed_hex)?));
         let state = signing(
             ExecutionId::new(eid_bytes),

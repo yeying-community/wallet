@@ -111,7 +111,7 @@ test('keygen session 完成时同步本地 MPC 钱包状态和地址', async () 
   });
 
   const wallet = await getMpcWallet('mpc-wallet-1');
-  assert.equal(wallet.status, 'active');
+  assert.equal(wallet.status, 'keygen_completed');
   assert.equal(wallet.address, '0x1111111111111111111111111111111111111111');
   assert.equal(wallet.publicKey, '03abcdef');
   assert.equal(wallet.keyVersion, 2);

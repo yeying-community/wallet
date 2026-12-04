@@ -1335,22 +1335,23 @@ test('stream wire message event ticks matching cggmp24 protocol session', async 
   };
 
   try {
-    await mpcService._handleStreamEvent('session-stream-aux', {
-      id: 'event-stream-aux-1',
+    await mpcService._handleStreamEvent('session-stream-sign', {
+      id: 'event-stream-sign-1',
       type: 'message',
       data: {
         type: 'message',
         data: {
-          id: 'wire-stream-aux-1',
-          sessionId: 'session-stream-aux',
+          id: 'wire-stream-sign-1',
+          sessionId: 'session-stream-sign',
           from: '0',
           to: '1',
-          type: 'aux-info',
+          type: 'sign',
           envelope: {
             protocol_version: 1,
             engine: 'cggmp24',
-            session_id: 'session-stream-aux',
-            protocol: 'aux-info',
+            session_id: 'session-stream-sign',
+            protocol: 'sign',
+            request_id: 'sign-42',
             sender_index: 0,
             audience: 'all-parties',
             sequence: 1,
@@ -1362,14 +1363,14 @@ test('stream wire message event ticks matching cggmp24 protocol session', async 
       }
     });
 
-    const stored = await getMpcMessage('wire-stream-aux-1');
-    assert.equal(stored.type, 'aux-info');
+    const stored = await getMpcMessage('wire-stream-sign-1');
+    assert.equal(stored.type, 'sign');
     assert.equal(ticks.length, 1);
     assert.deepEqual(ticks[0], {
-      sessionId: 'session-stream-aux',
-      protocol: 'aux-info',
-      requestId: '',
-      signRequestId: '',
+      sessionId: 'session-stream-sign',
+      protocol: 'sign',
+      requestId: 'sign-42',
+      signRequestId: 'sign-42',
       limit: 50
     });
   } finally {
