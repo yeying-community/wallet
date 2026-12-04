@@ -1066,7 +1066,7 @@ test('processPendingWireSignRequests starts and ticks local pending sign request
     type: 'keygen',
     walletId: 'mpc-wallet-process-sign-1',
     status: 'keygen_completed',
-    threshold: 1,
+    threshold: 2,
     curve: 'secp256k1',
     participants: [
       '0x1111111111111111111111111111111111111111',
@@ -1083,7 +1083,7 @@ test('processPendingWireSignRequests starts and ticks local pending sign request
     type: 'mpc',
     status: 'active',
     keygenSessionId: 'session-process-sign-1',
-    threshold: 1,
+    threshold: 2,
     curve: 'secp256k1',
     participants: [
       '0x1111111111111111111111111111111111111111',
@@ -1186,7 +1186,7 @@ test('processPendingWireSignRequests continues bounded ticks while wire messages
     type: 'keygen',
     walletId: 'mpc-wallet-process-sign-loop',
     status: 'keygen_completed',
-    threshold: 1,
+    threshold: 2,
     curve: 'secp256k1',
     participants: [
       '0x1111111111111111111111111111111111111111',
@@ -1203,7 +1203,7 @@ test('processPendingWireSignRequests continues bounded ticks while wire messages
     type: 'mpc',
     status: 'active',
     keygenSessionId: 'session-process-sign-loop',
-    threshold: 1,
+    threshold: 2,
     curve: 'secp256k1',
     participants: [
       '0x1111111111111111111111111111111111111111',

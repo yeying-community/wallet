@@ -120,6 +120,10 @@ export class MpcCoordinatorClient {
     return this.request(`/api/v1/public/mpc/sign-requests?${params.toString()}`, { method: 'GET' });
   }
 
+  async joinSignRequest(requestId, signature) {
+    return this.request(`/api/v1/public/mpc/sign-requests/${requestId}/join`, { method: 'POST', body: signature });
+  }
+
   async completeSignRequest(requestId, payload, signature = {}) {
     return this.request(`/api/v1/public/mpc/sign-requests/${requestId}/complete`, {
       method: 'POST',

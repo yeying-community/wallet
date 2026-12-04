@@ -211,7 +211,7 @@ export class Cggmp24WasmEngine {
     if (!Number.isInteger(normalizedSenderIndex) || normalizedSenderIndex < 0) {
       throw new Error('INVALID_MPC_PARTICIPANT_INDEX');
     }
-    if (!normalizedParties.length || normalizedSenderIndex >= normalizedParties.length) {
+    if (!normalizedParties.includes(normalizedSenderIndex)) {
       throw new Error('INVALID_MPC_PARTICIPANT_COUNT');
     }
     const keyShare = keyShareRef?.completeKeyShare || keyShareRef?.keyShare || keyShareRef?.share || null;
@@ -228,7 +228,7 @@ export class Cggmp24WasmEngine {
       [
         normalizedSessionId,
         normalizedRequestId,
-        normalizedSenderIndex,
+        normalizedParties.indexOf(normalizedSenderIndex),
         stringifyJson(normalizedParties),
         stringifyJson(keyShare),
         messageHex
@@ -341,6 +341,15 @@ export class Cggmp24WasmEngine {
       throw new Error('MPC_CGGMP24_SIGNING_STATE_MACHINE_NOT_IMPLEMENTED');
     }
     const wireMessage = cloneJson(message);
+    if (sessionState.protocol === 'sign') {
+      // The coordinator authenticates keygen indices. CGGMP numbers only this signing subset.
+      const index = sessionState.parties.indexOf(wireMessage.sender_index);
+      if (index < 0) throw new Error('INVALID_MPC_SIGNING_SENDER');
+      wireMessage.sender_index = index;
+      if (wireMessage.audience !== 'all-parties') {
+        wireMessage.audience['one-party'].recipient_index = sessionState.parties.indexOf(wireMessage.audience['one-party'].recipient_index);
+      }
+    }
     sessionState.wasmSession.receiveWireMessageJson(stringifyJson(wireMessage));
     sessionState.processedMessages = Array.isArray(sessionState.processedMessages)
       ? sessionState.processedMessages
@@ -393,7 +402,9 @@ export class Cggmp24WasmEngine {
     return (Array.isArray(outgoing) ? outgoing : []).map((message) => ({
       protocol: sessionState.protocol,
       senderIndex: sessionState.senderIndex,
-      audience: message.audience,
+      audience: sessionState.protocol === 'sign' && message.audience !== 'all-parties'
+        ? { 'one-party': { recipient_index: sessionState.parties[message.audience['one-party'].recipient_index] } }
+        : message.audience,
       payload: message.payload,
       requestId: sessionState.requestId || ''
     }));
@@ -599,7 +610,7 @@ export class Cggmp24WasmEngine {
         [
           sessionId,
           requestId,
-          senderIndex,
+          parties.indexOf(senderIndex),
           stringifyJson(parties),
           stringifyJson(keyShare),
           messageHex

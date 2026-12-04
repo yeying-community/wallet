@@ -89,7 +89,18 @@ export class MpcTssStateMachineAdapter {
     return result;
   }
 
-  async startKeygen({ sessionId, senderIndex, parties, threshold, curve = 'secp256k1', maxSteps, password } = {}) {
+  async startKeygen(input = {}) {
+    if (this._keygenStart) return await this._keygenStart;
+    if (this._sessions.get(input.sessionId)?.protocol === 'keygen') return { sent: [], messages: [] };
+    this._keygenStart = this._startKeygen(input);
+    try {
+      return await this._keygenStart;
+    } finally {
+      this._keygenStart = null;
+    }
+  }
+
+  async _startKeygen({ sessionId, senderIndex, parties, threshold, curve = 'secp256k1', maxSteps, password } = {}) {
     const startKeygen = requireFunction(this._engine, 'startKeygen');
     const state = await startKeygen({
       sessionId,

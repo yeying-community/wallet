@@ -3726,6 +3726,27 @@ class MpcService {
     return payload;
   }
 
+  async resolveSigningParties(wallet, request, participantIndex, password) {
+    const members = this._normalizeParticipantIds(wallet.participants);
+    const threshold = Number(wallet.threshold || members.length);
+    if (threshold === members.length) return members.map((_, index) => index);
+    let roster = request.approvals;
+    if (!Array.isArray(roster) || roster.length < threshold) {
+      await this._ensureCoordinatorToken({ password });
+      const signature = await this._createCoordinatorActionSignature({
+        action: 'mpc_sign_request_join', payload: { requestId: request.id }, password
+      });
+      ({ approvals: roster } = await this._coordinator.joinSignRequest(request.id, signature));
+    }
+    if (!Array.isArray(roster) || roster.length < threshold) return null;
+    const ids = members.map(member => member.toLowerCase());
+    const parties = roster.map(member => ids.indexOf(String(member).toLowerCase()));
+    if (parties.length !== threshold || parties.includes(-1) || new Set(parties).size !== threshold) {
+      throw new Error('INVALID_MPC_SIGNING_PARTIES');
+    }
+    return parties.includes(participantIndex) ? parties : null;
+  }
+
   async processPendingWireSignRequests(options = {}) {
     await this.init();
     const syncRemote = options.syncRemote !== false;
@@ -3781,8 +3802,8 @@ class MpcService {
         const participantIndex = Number.isInteger(Number(options.recipientIndex))
           ? Number(options.recipientIndex)
           : (Number.isInteger(Number(keyShare.participantIndex)) ? Number(keyShare.participantIndex) : await this._resolveLocalParticipantIndex(session, { participantId }));
-        const participants = this._normalizeParticipantIds(session.participants || wallet.participants || []);
-        const parties = participants.length ? participants.map((_participant, index) => index) : [];
+        const parties = await this.resolveSigningParties(wallet, signRequest, participantIndex, options.password);
+        if (!parties) continue;
         const payload = this._resolveSignRequestPayload(signRequest);
         await this.startWireSession({
           sessionId,

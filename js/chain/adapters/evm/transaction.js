@@ -21,6 +21,10 @@ export function normalizeTransaction(transaction) {
   if (!transaction || typeof transaction !== 'object') return transaction;
   const tx = { ...transaction };
 
+  if (typeof tx.type === 'string' && /^0x[\da-f]+$/i.test(tx.type)) {
+    tx.type = ethers.getNumber(tx.type);
+  }
+
   if (typeof tx.to === 'string') {
     const trimmed = tx.to.trim();
     if (trimmed) {
