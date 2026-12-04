@@ -129,7 +129,7 @@ test('连接确认只提交一次授权响应', async () => {
 
   await controller.approveConnect();
 
-  assert.equal(closed, true);
+  assert.equal(closed, false, 'the background owns the connect window after approval');
   assert.equal(elements.approvalWaiting.classList.contains('hidden'), true);
   assert.deepEqual(sendMessages, [{
     type: ApprovalMessageType.APPROVAL_RESPONSE,

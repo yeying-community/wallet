@@ -244,8 +244,7 @@ export class ApprovalController {
         account: account
       });
 
-      // 连接确认本身就是流程终点；后续请求由审批队列重新激活窗口。
-      this.closeWindow();
+      // The background closes the connect window or promotes its queued approval.
     } catch (error) {
       this.isProcessing = false;
       showError('授权失败: ' + error.message);

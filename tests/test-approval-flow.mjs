@@ -455,6 +455,19 @@ async function run() {
     );
   }
 
+  async function testSigningImmediatelyAfterConnect() {
+    resetAll();
+    const site = { origin: 'https://mpc.example', tabId: 48, reuseSession: true };
+    addPendingRequest('connect-now', { ...site, type: 'connect' });
+    const first = await openApprovalWindow({ ...site, requestId: 'connect-now', requestType: 'connect' });
+    recordApprovalResponse('connect-now', { approved: true });
+    removePendingRequest('connect-now', { activateNext: true });
+    addPendingRequest('sign-now', { ...site, type: 'sign_message' });
+    const second = await openApprovalWindow({ ...site, requestId: 'sign-now', requestType: 'sign_message' });
+    assert.notEqual(first.windowId, second.windowId);
+    assert.equal(state.pendingRequests.get('sign-now').windowId, second.windowId);
+  }
+
   async function testQueueFollowupWhileCurrentApprovalIsActive() {
     resetAll();
 
@@ -503,6 +516,7 @@ async function run() {
     );
     assert.equal(sessionBeforePromotion.activeRequestId, 'req-connect', 'connect should remain active until resolved');
 
+    recordApprovalResponse('req-connect', { approved: true });
     removePendingRequest('req-connect', { activateNext: true });
     await waitFor(() => {
       const session = state.approvalSessions.get('https://queue.example:44');
@@ -773,6 +787,7 @@ async function run() {
   const tests = [
     ['reject non-approval page channel', testRejectNonApprovalChannel],
     ['create and reuse approval popup', testCreateAndReuseWindow],
+    ['immediate signature after approved connection', testSigningImmediatelyAfterConnect],
     ['queue follow-up approval while current one is active', testQueueFollowupWhileCurrentApprovalIsActive],
     ['fallback to new popup when reuse fails', testFallbackToNewWindowWhenReuseFails],
     ['fallback to tab navigation when activation ACK times out', testActivationTimeoutFallsBackToTabNavigation],
