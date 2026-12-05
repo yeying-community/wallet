@@ -380,8 +380,10 @@ export function removePendingRequest(requestId, options = {}) {
               console.warn('[ApprovalFlow] Failed to promote queued approval:', error);
             });
           }
-        } else {
-          session.queue = getQueuedRequestIds(session);
+        } else if (request.type === 'connect' && request.response?.approved) {
+          // Retire the window before the dApp can submit its next approval.
+          state.approvalSessions.delete(sessionKey);
+          chrome.windows.remove(session.windowId).catch(() => {});
         }
       } else {
         session.updatedAt = Date.now();

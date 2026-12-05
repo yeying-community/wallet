@@ -31,6 +31,18 @@ export class MpcTssStateMachineAdapter {
   }
 
   async startSign({ sessionId, requestId = '', senderIndex, parties, payload, keyShareRef, maxSteps, password } = {}) {
+    if (this._signStart) return await this._signStart;
+    const current = this._sessions.get(sessionId);
+    if (current?.protocol === 'sign' && current.requestId === requestId) return { sent: [], messages: [] };
+    this._signStart = this._startSign({ sessionId, requestId, senderIndex, parties, payload, keyShareRef, maxSteps, password });
+    try {
+      return await this._signStart;
+    } finally {
+      this._signStart = null;
+    }
+  }
+
+  async _startSign({ sessionId, requestId, senderIndex, parties, payload, keyShareRef, maxSteps, password }) {
     const startSign = requireFunction(this._engine, 'startSign');
     const state = await startSign({
       sessionId,
@@ -77,7 +89,18 @@ export class MpcTssStateMachineAdapter {
     return result;
   }
 
-  async startKeygen({ sessionId, senderIndex, parties, threshold, curve = 'secp256k1', maxSteps, password } = {}) {
+  async startKeygen(input = {}) {
+    if (this._keygenStart) return await this._keygenStart;
+    if (this._sessions.get(input.sessionId)?.protocol === 'keygen') return { sent: [], messages: [] };
+    this._keygenStart = this._startKeygen(input);
+    try {
+      return await this._keygenStart;
+    } finally {
+      this._keygenStart = null;
+    }
+  }
+
+  async _startKeygen({ sessionId, senderIndex, parties, threshold, curve = 'secp256k1', maxSteps, password } = {}) {
     const startKeygen = requireFunction(this._engine, 'startKeygen');
     const state = await startKeygen({
       sessionId,

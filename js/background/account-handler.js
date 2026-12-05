@@ -292,7 +292,12 @@ export async function handleEthRequestAccounts(origin, tabId, clientRequestId = 
       updateConnectedSites();
       markRecentConnectApproval(origin, tabId);
 
-      await saveAuthorization(origin, address, undefined, accounts);
+      try {
+        await saveAuthorization(origin, address, undefined, accounts);
+      } catch (error) {
+        removePendingRequest(requestId);
+        throw error;
+      }
 
       resetLockTimer();
       refreshPasswordCache();

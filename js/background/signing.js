@@ -12,6 +12,7 @@ import {
   getUserSetting,
   saveMpcSignRequest
 } from '../storage/index.js';
+import { normalizeTransaction } from '../chain/adapters/evm/transaction.js';
 import { ethers } from '../../lib/ethers-6.16.esm.min.js';
 import { mpcService } from './mpc-service.js';
 import { getTimestamp } from '../common/utils/time-utils.js';
@@ -94,9 +95,10 @@ async function getLatestMpcKeyShare(walletId) {
 
 function normalizeMpcSigningPayload(kind, payload) {
   if (kind === 'message') {
+    const message = String(payload?.message ?? '');
     return {
       ...payload,
-      messageHex: ethers.hexlify(ethers.toUtf8Bytes(String(payload?.message ?? '')))
+      messageHex: ethers.hashMessage(ethers.isHexString(message, true) ? ethers.getBytes(message) : message)
     };
   }
   if (kind === 'transaction') {
@@ -136,11 +138,6 @@ function getMpcParticipantIndex(keyShare) {
   return 0;
 }
 
-function getMpcParties(wallet) {
-  const participants = Array.isArray(wallet?.participants) ? wallet.participants : [];
-  return participants.length ? participants.map((_participant, index) => index) : [0, 1];
-}
-
 export async function createMpcSignContext(wallet, kind, payload) {
   const keyShare = await getLatestMpcKeyShare(wallet.id);
   if (!keyShare?.share) {
@@ -165,7 +162,13 @@ export async function createMpcSignContext(wallet, kind, payload) {
     updatedAt: now
   };
   await saveMpcSignRequest(request);
-  const remoteRequest = await syncMpcSignRequest(wallet, request).catch(() => null);
+  let remoteRequest;
+  try {
+    remoteRequest = await syncMpcSignRequest(wallet, request);
+  } catch (error) {
+    await saveMpcSignRequest({ ...request, status: 'failed', error: error.message, updatedAt: getTimestamp() });
+    throw error;
+  }
   if (remoteRequest && typeof remoteRequest === 'object') {
     const mergedRequest = {
       ...request,
@@ -192,7 +195,6 @@ async function syncMpcSignRequest(wallet, request) {
   const payloadHash = await buildActionPayloadHash(request.payload ?? null);
   const payload = {
     requestId: request.id,
-    signRequestId: request.id,
     walletId: wallet.id,
     sessionId,
     payloadType: request.type,
@@ -209,7 +211,7 @@ async function syncMpcSignRequest(wallet, request) {
     endpoint,
     getToken: async () => token
   });
-  return await client.createSignRequest(payload, signature);
+  return await client.createSignRequest({ ...payload, id: request.id }, signature);
 }
 
 function createPendingMpcSignError(request) {
@@ -281,7 +283,7 @@ function buildMpcSignedTransaction(context, signatureSource) {
 
 export function buildMpcSignedTransactionFromSignRequest(signRequest) {
   const request = signRequest && typeof signRequest === 'object' ? signRequest : null;
-  if (!request || request.type !== 'transaction') {
+  if (!request || (request.type || request.payloadType) !== 'transaction') {
     return '';
   }
   const signedTransaction = String(
@@ -303,12 +305,14 @@ export async function startMpcWireSigning(wallet, context) {
   }
   const participantIndex = getMpcParticipantIndex(context.keyShare);
   try {
+    const parties = await mpcService.resolveSigningParties(wallet, context.request, participantIndex);
+    if (!parties) throw createPendingMpcSignError(context.request);
     await mpcService.startWireSession({
       sessionId,
       protocol: 'sign',
       requestId: context.request.id,
       recipientIndex: participantIndex,
-      parties: getMpcParties(wallet),
+      parties,
       payload: context.request.payload,
       keyShareRef: context.keyShare
     });
@@ -348,48 +352,6 @@ export async function startMpcWireSigning(wallet, context) {
     }
     throw error;
   }
-}
-
-/**
- * 交易归一化（供 MPC 签名 payload 构造使用）。
- * 本地 / MPC 的交易签名入口已迁至 js/chain/signing-service.js。
- */
-function normalizeTransaction(transaction) {
-  if (!transaction || typeof transaction !== 'object') return transaction;
-  const tx = { ...transaction };
-
-  if (typeof tx.to === 'string') {
-    const trimmed = tx.to.trim();
-    if (trimmed) {
-      if (!ethers.isAddress(trimmed)) {
-        throw new Error('Invalid "to" address');
-      }
-      tx.to = ethers.getAddress(trimmed);
-    } else {
-      delete tx.to;
-    }
-  }
-
-  if (typeof tx.from === 'string') {
-    const trimmed = tx.from.trim();
-    if (!ethers.isAddress(trimmed)) {
-      throw new Error('Invalid "from" address');
-    }
-  }
-
-  if ('from' in tx) {
-    delete tx.from;
-  }
-
-  if (tx.gas && !tx.gasLimit) {
-    tx.gasLimit = tx.gas;
-  }
-
-  if ('gas' in tx) {
-    delete tx.gas;
-  }
-
-  return tx;
 }
 
 /**
