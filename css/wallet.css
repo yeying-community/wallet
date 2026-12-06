@@ -370,14 +370,22 @@ body {
   border: 0;
   background: transparent;
   color: rgba(255, 255, 255, 0.72);
+  border-radius: 6px;
   cursor: copy;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  transition: color 0.16s ease, background-color 0.16s ease;
 }
 
 .account-address-copy:hover {
   color: #fff;
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.account-address-copy:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.9);
+  outline-offset: 2px;
 }
 
 .sync-status-icon {
