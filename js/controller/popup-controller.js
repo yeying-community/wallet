@@ -1017,6 +1017,7 @@ export class PopupController {
     if (syncBadge) {
       syncBadge.addEventListener('click', async (event) => {
         event.preventDefault();
+        event.stopPropagation();
         await this.openBackupSyncLogsPageFromHeader();
       });
     }
