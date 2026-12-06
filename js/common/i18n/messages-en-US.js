@@ -18,6 +18,9 @@ export const messagesEnUS = {
   'welcome.recover': 'Recover from cloud',
   'welcome.officialSite': 'Official website · wallet.yeying.pub',
   'wallet.transfer': 'Transfer',
+  'wallet.create': 'Create wallet',
+  'wallet.import': 'Import wallet',
+  'wallet.exportAll': 'Export all wallets',
   'wallet.tokens': 'Tokens',
   'wallet.collectibles': 'Collectibles',
   'wallet.activity': 'Activity',
@@ -110,7 +113,6 @@ export const messagesEnUS = {
   'account.menu.deleteAccount': 'Delete account',
   'account.menu.viewMnemonic': 'View mnemonic',
   'account.menu.exportWallet': 'Encrypted export of this wallet',
-  'account.menu.noMnemonic': 'This account was imported from a private key, so the wallet has no mnemonic for it',
   'wallet.exportOneWalletTitle': 'Export "{name}"',
   'wallet.exportOneWalletFallbackName': 'this wallet'
 };

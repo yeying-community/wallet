@@ -11,6 +11,10 @@ const VERIFICATION_STATE_PENDING_EMAIL = 'pending-email';
 const VERIFICATION_STATE_COMPLETE = 'complete';
 const USERNAME_NAMESPACE_SUFFIX = '@node.yeying.pub';
 
+function hasExpiredEmailVerification(state) {
+  return Date.parse(state?.expiresAt) <= Date.now();
+}
+
 function defaultAvatarUri(seed) {
   const value = String(seed || 'wallet-identity').trim() || 'wallet-identity';
   return `https://api.dicebear.com/9.x/identicon/svg?seed=${encodeURIComponent(value)}`;
@@ -238,11 +242,12 @@ export class WalletIdentitySettingsController {
       }
     } catch { state = ''; }
     const pending = state === VERIFICATION_STATE_PENDING_EMAIL;
+    const expired = pending && hasExpiredEmailVerification(this.loadEmailVerificationState(this.endpoint(), account?.address));
     const complete = state === VERIFICATION_STATE_COMPLETE;
     const statusIcon = document.getElementById('walletIdentityStatusIcon');
     const detailsButton = document.getElementById('viewWalletIdentityBtn');
     button.dataset.state = state || 'none';
-    button.textContent = pending ? '继续验证' : '验证';
+    button.textContent = expired ? '重新发送验证码' : pending ? '继续验证' : '验证';
     button.classList.toggle('hidden', complete);
     button.classList.toggle('btn-primary', true);
     button.classList.toggle('btn-danger', false);
@@ -252,7 +257,7 @@ export class WalletIdentitySettingsController {
       this.setStatus('');
     } else if (pending) {
       this.setIdentityStatusIcon(statusIcon, 'pending', '验证进行中');
-      this.setStatus(`钱包控制权已确认，但邮箱尚未验证。请继续验证，钱包：${this.formatWalletAddress(account?.address)}`);
+      this.setStatus(expired ? '验证码已过期，请重新发送。' : `钱包控制权已确认，但邮箱尚未验证。请继续验证，钱包：${this.formatWalletAddress(account?.address)}`);
     } else {
       this.setIdentityStatusIcon(statusIcon, 'pending', '待验证');
       this.setStatus('');
@@ -333,11 +338,11 @@ export class WalletIdentitySettingsController {
     document.getElementById('walletIdentityDetailModal')?.classList.add('hidden');
   }
 
-  closeIdentityEdit() { showPage('walletIdentityDetailPage'); }
+  closeIdentityEdit() { showPage(document.getElementById('walletIdentityEditPage')?.dataset.returnPage || 'walletIdentityDetailPage'); }
   openClearVerificationConfirm() { document.getElementById('walletIdentityClearVerificationModal')?.classList.remove('hidden'); }
   closeClearVerificationConfirm() { document.getElementById('walletIdentityClearVerificationModal')?.classList.add('hidden'); }
 
-  async openIdentityEdit() {
+  async openIdentityEdit(expiredVerification = null) {
     const current = await this.wallet.getCurrentAccount();
     const selector = document.getElementById('walletIdentityEditAddress');
     const options = [];
@@ -386,17 +391,30 @@ export class WalletIdentitySettingsController {
       email = subject.email || email;
       avatarUri = subject.avatar || subject.avatarUri || avatarUri;
     }
+    if (expiredVerification) {
+      username = expiredVerification.username ?? username;
+      email = expiredVerification.email ?? email;
+      avatarUri = expiredVerification.avatarUri ?? avatarUri;
+    }
     if (!avatarUri) avatarUri = defaultAvatarUri(identityId || current?.address);
     const endpointInput = document.getElementById('walletIdentityEditEndpoint');
     const usernameInput = document.getElementById('walletIdentityEditUsername');
     const emailInput = document.getElementById('walletIdentityEditEmail');
-    if (!document.getElementById('walletIdentityEditPage')) {
+    const editPage = document.getElementById('walletIdentityEditPage');
+    if (!editPage) {
       const profile = await this.promptIdentityProfile({ username, email, avatarUri, endpoint: this.endpoint() });
       if (!profile) return;
       ({ username, email, avatarUri } = profile);
       await this.requestAndConfirmIdentity({ username, email, avatarUri });
       return;
     }
+    editPage.dataset.returnPage = expiredVerification ? 'settingsPage' : 'walletIdentityDetailPage';
+    const hint = document.getElementById('walletIdentityEditHint');
+    if (hint) hint.textContent = expiredVerification
+      ? '验证码已过期。请核对邮箱后重新发送。'
+      : '选择地址并填写用户名、邮箱和头像 URI，确认后将向邮箱发送验证码。';
+    const submit = document.getElementById('confirmWalletIdentityEditBtn');
+    if (submit) submit.textContent = expiredVerification ? '重新发送验证码' : '验证';
     if (endpointInput) endpointInput.value = this.endpoint();
     if (usernameInput) usernameInput.value = username;
     if (emailInput) emailInput.value = email;
@@ -805,21 +823,43 @@ export class WalletIdentitySettingsController {
       ...(avatarUri ? { avatarUri } : {})
     });
     if (!requested?.verificationId) throw new Error('Node 未返回验证事务 ID');
+    const state = { verificationId: requested.verificationId, email, username, avatarUri, types: verificationTypes, expiresAt: requested.expiresAt || '' };
     this.persistVerificationState(endpoint, account.address, VERIFICATION_STATE_PENDING_EMAIL);
-    this.persistEmailVerificationState(endpoint, account.address, { verificationId: requested.verificationId, email, username, avatarUri, types: verificationTypes, expiresAt: requested.expiresAt || '' });
+    this.persistEmailVerificationState(endpoint, account.address, state);
     this.setEmailStatus(`验证码已发送至 ${requested.email || email}，请查收邮件后输入 6 位验证码。`);
     hideWaiting();
+    return this.finishEmailVerification(endpoint, account.address, state);
+  }
+
+  async finishEmailVerification(endpoint, address, state) {
+    if (hasExpiredEmailVerification(state)) {
+      await this.openIdentityEdit(state);
+      return false;
+    }
     const code = await this.promptVerificationCode();
     if (!code) {
       this.setStatus('验证码已发送，请稍后继续验证。');
       return false;
     }
     showWaiting();
-    const result = await this.wallet.confirmIdentityVerification(endpoint, requested.verificationId, code, verificationTypes);
-    if (!Array.isArray(result?.credentials) || result.credentials.length < verificationTypes.length) throw new Error('Node 未返回完整身份凭证');
-    this.persistVerificationState(endpoint, account.address, VERIFICATION_STATE_COMPLETE);
-    this.persistEmailVerificationState(endpoint, account.address, null);
-    this.setEmailStatus(`已验证邮箱：${email}`);
+    const types = Array.isArray(state.types) && state.types.length ? state.types : ['email', 'username'];
+    let result;
+    try {
+      result = await this.wallet.confirmIdentityVerification(endpoint, state.verificationId, code, types);
+    } catch (error) {
+      const staleCodes = ['IDENTITY_EMAIL_VERIFICATION_EXPIRED', 'IDENTITY_EMAIL_VERIFICATION_NOT_FOUND'];
+      if (!staleCodes.includes(error?.code) && !staleCodes.includes(error?.message)) throw error;
+      // Older pending records can lack an expiry, or the code can expire while the prompt is open.
+      const expired = { ...state, expiresAt: new Date().toISOString() };
+      this.persistEmailVerificationState(endpoint, address, expired);
+      hideWaiting();
+      await this.openIdentityEdit(expired);
+      return false;
+    }
+    if (!Array.isArray(result?.credentials) || result.credentials.length < types.length) throw new Error('Node 未返回完整身份凭证');
+    this.persistVerificationState(endpoint, address, VERIFICATION_STATE_COMPLETE);
+    this.persistEmailVerificationState(endpoint, address, null);
+    this.setEmailStatus(`已验证邮箱：${state.email || result.email || ''}`);
     hideWaiting();
     return true;
   }
@@ -856,16 +896,7 @@ export class WalletIdentitySettingsController {
       const state = this.loadEmailVerificationState(endpoint, account?.address);
       let completed = false;
       if (state?.verificationId) {
-        const code = await this.promptVerificationCode();
-        if (!code) return;
-        showWaiting();
-        const verificationTypes = Array.isArray(state.types) && state.types.length > 0 ? state.types : ['email', 'username'];
-        const result = await this.wallet.confirmIdentityVerification(endpoint, state.verificationId, code, verificationTypes);
-        if (!Array.isArray(result?.credentials) || result.credentials.length < verificationTypes.length) throw new Error('Node 未返回完整身份凭证');
-        this.persistVerificationState(endpoint, account.address, VERIFICATION_STATE_COMPLETE);
-        this.persistEmailVerificationState(endpoint, account.address, null);
-        this.setEmailStatus(`已验证邮箱：${state.email || result.email || ''}`);
-        completed = true;
+        completed = await this.finishEmailVerification(endpoint, account.address, state);
       } else {
         await this.openIdentityEdit();
       }

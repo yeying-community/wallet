@@ -78,6 +78,24 @@ import { mpcService } from '../mpc-service.js';
 import { decryptIdentityKeyMaterial, getIdentities, saveIdentity } from '../../storage/identity-storage.js';
 import { IdentityStorageKeys } from '../../storage/storage-keys.js';
 import { getValue, setValue } from '../../storage/storage-base.js';
+
+function identityIsLinkedToWalletAccounts(credentials, accounts) {
+  for (const item of Array.isArray(credentials) ? credentials : []) {
+    const token = item?.credential || item?.jwt || (typeof item === 'string' ? item : '');
+    const encoded = String(token).split('.')[1];
+    if (!encoded) continue;
+    try {
+      const normalized = encoded.replace(/-/g, '+').replace(/_/g, '/');
+      const payload = JSON.parse(atob(`${normalized}${'='.repeat((4 - normalized.length % 4) % 4)}`));
+      const types = Array.isArray(payload?.vc?.type) ? payload.vc.type : [payload?.vc?.type];
+      if (!types.includes('WalletAccountCredential')) continue;
+      const subject = payload?.vc?.credentialSubject || {};
+      if (accounts.some(account => subject.chainKey === (account.chainKey || `eip155:${account.chainId || 1}`)
+        && compareAddresses(subject.address, account.address, account.namespace || 'eip155'))) return true;
+    } catch { /* malformed credentials do not establish a wallet association */ }
+  }
+  return false;
+}
 import { validateIdentityDocument } from '../../common/identity/identity-document.js';
 import { normalizeIdentityNodeEndpoint } from '../../config/identity-config.js';
 
@@ -1300,11 +1318,13 @@ export async function handleExportAccountsFile(password, identityEndpoint = '', 
     const selectedAccount = await getSelectedAccount();
     const exportedWallets = [];
     const exportedIdentities = [];
+    let selectedWalletAccounts = [];
     for (const wallet of Object.values(wallets || {})) {
       if (wallet.type !== WALLET_TYPE.HD && wallet.type !== WALLET_TYPE.IMPORTED) continue;
       if (onlyWalletId && wallet.id !== onlyWalletId) continue;
       const accounts = (await getWalletAccounts(wallet.id)).sort((a, b) => (a.index || 0) - (b.index || 0));
       if (accounts.length === 0) continue;
+      if (onlyWalletId) selectedWalletAccounts = accounts;
       const entry = {
         type: wallet.type,
         name: wallet.name || '',
@@ -1336,10 +1356,8 @@ export async function handleExportAccountsFile(password, identityEndpoint = '', 
     const legacyIdentityPassword = String(options?.identityPassword || '');
     let repairedIdentities = 0;
     for (const identity of Object.values(identities || {})) {
-      // 只导一个钱包时,Wallet Identity 不跟着走——身份是跨钱包的东西,
-      // 混进单钱包的备份里会让「导入」把它恢复到错误的上下文。
-      if (onlyWalletId) break;
       if (!identity?.document?.walletIdentityId) continue;
+      if (onlyWalletId && !identityIsLinkedToWalletAccounts(identity.credentials, selectedWalletAccounts)) continue;
       if (!identity.encryptedKeyMaterial) {
         return { success: false, error: `钱包身份 ${identity.document.walletIdentityId} 缺少加密密钥材料` };
       }
@@ -1375,8 +1393,16 @@ export async function handleExportAccountsFile(password, identityEndpoint = '', 
       exportedAt: getTimestamp(),
       wallets: exportedWallets,
       identities: exportedIdentities,
-      selectedIdentityId,
-      selectedAddress: selectedAccount?.address || ''
+      selectedIdentityId: onlyWalletId
+        ? (exportedIdentities.some(identity => identity.document.walletIdentityId === selectedIdentityId)
+          ? selectedIdentityId
+          : exportedIdentities[0]?.document?.walletIdentityId || '')
+        : selectedIdentityId,
+      selectedAddress: onlyWalletId
+        ? (selectedWalletAccounts.some(account => account.id === selectedAccount?.id)
+          ? selectedAccount.address
+          : selectedWalletAccounts[0]?.address || '')
+        : selectedAccount?.address || ''
     };
     const normalizedIdentityEndpoint = normalizeIdentityNodeEndpoint(identityEndpoint);
     if (normalizedIdentityEndpoint) payload.identityEndpoint = normalizedIdentityEndpoint;

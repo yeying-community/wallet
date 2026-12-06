@@ -16,34 +16,42 @@
   overflow: hidden;
 }
 
-#accountsPage .page-actions {
-  margin-left: auto;
+#accountsPage .page-header .accounts-header-actions {
+  gap: 4px;
 }
 
-#accountsPage .page-actions .btn {
-  width: auto;
-  margin: 0;
-}
-
-.accounts-menu {
-  position: relative;
-}
-
-.accounts-menu .btn-icon {
+.accounts-header-icon-btn {
   width: 32px;
   height: 32px;
-  padding: 0;
+  padding: 6px;
+  border: 0;
   border-radius: 8px;
+  background: transparent;
+  color: #374151;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 18px;
+  cursor: pointer;
 }
 
-.accounts-menu .network-menu {
-  min-width: 140px;
-  right: 0;
-  left: auto;
+.accounts-header-icon-btn:hover {
+  background: #eef2ff;
+  color: #4338ca;
+}
+
+.accounts-header-icon-btn:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
+.accounts-header-icon-btn svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 /* ==================== 账户管理页面布局 ==================== */
@@ -116,34 +124,36 @@
   margin-left: auto;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
 }
 
 /* 钱包头部的按钮:没有边框,图标本身明显一点。
    原来有 1px 边框 + 白底,一排图标看过去像一个个小方框,反而看不清是什么。 */
 .wallet-header-btn {
-  border: none;
-  background: transparent;
-  color: #4b5563;
-  font-size: 12px;
-  font-weight: 500;
-  padding: 6px 10px;
-  border-radius: 8px;
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-
-.wallet-header-btn.view-mnemonic-btn {
   width: 32px;
   height: 32px;
   padding: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  border: none;
+  background: transparent;
+  color: #4b5563;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.wallet-header-btn:hover {
+  background: #eef2ff;
+  color: #4338ca;
+}
+
+.wallet-header-btn:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: -2px;
 }
 
 /* 「⋯」按钮:比别的图标显眼一点——它是入口,不是一个可选动作 */
-.wallet-header-btn.account-menu-btn,
 .account-action-btn.account-menu-btn {
   font-size: 20px;
   font-weight: 600;
@@ -151,7 +161,6 @@
   color: #4b5563;
 }
 
-.wallet-header-btn.account-menu-btn:hover,
 .account-action-btn.account-menu-btn:hover {
   background: #eef2ff;
   color: #4338ca;
@@ -477,7 +486,7 @@
   color: #1d4ed8;
 }
 
-/* 账户/钱包的「⋯」操作菜单。
+/* 账户行的「⋯」操作菜单。
    挂在 document.body 上、用 fixed 定位:钱包卡片是 overflow: hidden,
    放在卡片里会被裁掉。视觉沿用 .network-menu,只是定位改成按钮锚定。 */
 .account-menu-popup {
@@ -507,17 +516,6 @@
   margin-top: 2px;
   font-size: 11px;
   color: #6b7280;
-}
-
-/* 只是说明的菜单项(比如「这个钱包没有助记词」):不是可点的动作,
-   所以不跟鼠标、颜色也淡一点——免得让人以为点了有反应。 */
-.account-menu-popup .network-option.note-only,
-.account-menu-popup .network-option.note-only:hover {
-  background: transparent;
-  color: #6b7280;
-  cursor: default;
-  font-size: 11px;
-  line-height: 1.45;
 }
 
 /* 添加账户按钮 */
@@ -921,7 +919,7 @@
 
 .account-manage-item .btn-icon {
   background: #f6f8fa;
-  border: 1px solid #d1d5db;
+  border: 0;
   color: #24292e;
   width: 32px;
   height: 32px;
@@ -938,13 +936,11 @@
 
 .account-manage-item .btn-icon:hover {
   background: #e5e7eb;
-  border-color: #9ca3af;
   transform: scale(1.15);
 }
 
 .account-manage-item .btn-icon.btn-edit:hover {
   background: #e3f2fd;
-  border-color: #037dd6;
   color: #037dd6;
 }
 
@@ -954,7 +950,6 @@
 
 .account-manage-item .btn-icon.btn-delete:hover {
   background: #fee;
-  border-color: #d73a49;
   color: #d73a49;
 }
 
@@ -982,6 +977,16 @@
 
 /* ==================== 响应式设计 ==================== */
 @media (max-width: 400px) {
+  #accountsPage .page-header {
+    gap: 9px;
+  }
+
+  .accounts-header-icon-btn {
+    width: 30px;
+    height: 30px;
+    padding: 5px;
+  }
+
   .wallet-card .wallet-header {
     padding: 10px 12px;
   }

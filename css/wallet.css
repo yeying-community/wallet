@@ -757,7 +757,7 @@ body {
   width: 32px;
   height: 32px;
   border-radius: 8px;
-  border: 1px solid #e5e7eb;
+  border: 0;
   background: #ffffff;
   color: #374151;
   display: inline-flex;
@@ -768,7 +768,6 @@ body {
 
 .tab-toolbar-actions .btn-icon:hover {
   background: #f8fafc;
-  border-color: #cbd5f5;
   color: #1f2937;
 }
 

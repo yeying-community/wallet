@@ -756,7 +756,7 @@ export class PopupController {
       walletIdentityDetailPage: 'settingsPage',
       walletIdentityPasskeyPage: 'walletIdentityDetailPage',
       walletIdentityAuthenticatorPage: 'walletIdentityDetailPage',
-      walletIdentityEditPage: 'walletIdentityDetailPage',
+      walletIdentityEditPage: document.getElementById('walletIdentityEditPage')?.dataset?.returnPage || 'walletIdentityDetailPage',
       backupSyncDetailPage: 'settingsPage',
       custodyDetailPage: 'settingsPage',
       mpcDetailPage: 'settingsPage',

@@ -10,7 +10,7 @@ import {
 } from '../../config/identity-config.js';
 
 // 早先创建的钱包默认名是英文(存在存储里);显示时换成中文类型名,英文界面再由翻译词典译回
-/** 账户/钱包操作菜单的容器(挂在 document.body 上,固定定位)。 */
+/** 账户操作菜单的容器(挂在 document.body 上,固定定位)。 */
 function ensureAccountMenu() {
   let menu = document.getElementById('accountActionMenu');
   if (menu) return menu;
@@ -69,7 +69,7 @@ export class AccountListController {
   }
 
   bindEvents() {
-    // 账户/钱包的「⋯」菜单:菜单本体在 document.body 上(固定定位),
+    // 账户行的「⋯」菜单:菜单本体在 document.body 上(固定定位),
     // 用**委托**绑定——账户列表每次渲染都会整个换掉 innerHTML,逐个元素绑定会丢。
     document.addEventListener('click', (event) => {
       const menu = document.getElementById('accountActionMenu');
@@ -89,27 +89,6 @@ export class AccountListController {
       if (menu && !menu.classList.contains('hidden')) this.closeAccountMenu();
     });
 
-    const menuBtn = document.getElementById('accountsMenuBtn');
-    const menu = document.getElementById('accountsMenu');
-    if (menuBtn && menu) {
-      menuBtn.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        const opening = menu.classList.contains('hidden');
-        menu.classList.toggle('hidden', !opening);
-        menuBtn.setAttribute('aria-expanded', String(opening));
-      });
-      menu.addEventListener('click', () => {
-        menu.classList.add('hidden');
-        menuBtn.setAttribute('aria-expanded', 'false');
-      });
-      document.addEventListener('click', (event) => {
-        if (menu.classList.contains('hidden')) return;
-        if (event.target.closest('.accounts-menu')) return;
-        menu.classList.add('hidden');
-        menuBtn.setAttribute('aria-expanded', 'false');
-      });
-    }
     document.getElementById('accountsExportBtn')?.addEventListener('click', () => this.handleExportAccounts());
     const createBtn = document.getElementById('accountsCreateWalletBtn');
     if (createBtn) {
@@ -361,7 +340,7 @@ export class AccountListController {
     this.mpcWalletsById = new Map(
       normalizedWallets.filter(wallet => wallet?.type === 'mpc' && wallet?.id).map(wallet => [wallet.id, wallet])
     );
-    // 「⋯」菜单要按账户/钱包的类型决定给哪些项,所以渲染时把索引留着
+    // 账户菜单要按账户类型决定给哪些项,所以渲染时把索引留着
     this.walletsById = new Map(normalizedWallets.filter(w => w?.id).map(w => [w.id, w]));
     this.accountsById = new Map();
     for (const w of normalizedWallets) {
@@ -378,7 +357,7 @@ export class AccountListController {
           <path d="M9 18a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h7l4 4v10a2 2 0 0 1-2 2Z"></path>
         </svg>
         <p>暂无钱包</p>
-        <p style="font-size: 12px; margin-top: 8px;">点击下方按钮创建或导入钱包</p>
+        <p style="font-size: 12px; margin-top: 8px;">使用顶部按钮创建或导入钱包</p>
       </div>
     `;
       return;
@@ -388,6 +367,7 @@ export class AccountListController {
     const walletCards = normalizedWallets.map(wallet => {
       const type = wallet.type || 'hd';
       const isHd = type === 'hd';
+      const canDeriveAccounts = isHd && Boolean(wallet.encryptedMnemonic);
       const isImported = type === 'imported';
       const isMpc = type === 'mpc';
       const walletLabel = isMpc ? 'MPC 钱包' : (isHd ? 'HD 钱包' : '导入的钱包');
@@ -396,6 +376,9 @@ export class AccountListController {
       const walletName = DEFAULT_WALLET_NAMES[storedName] || storedName || walletLabel;
       const walletIcon = isMpc ? '🧩' : (isHd ? '🔑' : '📥');
       const accounts = Array.isArray(wallet.accounts) ? wallet.accounts : [];
+      const canExportWallet = accounts.length > 0
+        && (type === 'imported' || canDeriveAccounts);
+      const exportLabel = escapeHtml(t('account.menu.exportWallet'));
       const mpcThreshold = Number(wallet.threshold || 0);
       const mpcParticipantCount = Array.isArray(wallet.participants) ? wallet.participants.length : 0;
       const mpcAddress = String(wallet.address || accounts[0]?.address || '').trim();
@@ -459,38 +442,39 @@ export class AccountListController {
           </div>
           ${isMpc ? `<div class="wallet-meta">门限 ${mpcThreshold || '-'} / ${mpcParticipantCount || '-'} · ${escapeHtml(mpcStatus)}</div>` : ''}
         </div>
-        ${isHd ? `
           <div class="wallet-header-actions">
+            ${canDeriveAccounts ? `
             <button
+              type="button"
               class="wallet-header-btn view-mnemonic-btn"
-              data-wallet-id="${wallet.id}"
+              data-wallet-id="${escapeHtml(wallet.id)}"
               title="查看助记词"
               aria-label="查看助记词"
             >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                 <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
                 <polyline points="14 2 14 8 20 8"></polyline>
                 <line x1="8" y1="13" x2="16" y2="13"></line>
                 <line x1="8" y1="17" x2="14" y2="17"></line>
               </svg>
             </button>
-          </div>
-        ` : ''}
-        ${isMpc ? '' : `
-          <div class="wallet-header-actions">
+            ` : ''}
+            ${canExportWallet ? `
             <button
-              class="wallet-header-btn account-menu-btn"
+              type="button"
+              class="wallet-header-btn export-wallet-btn"
               data-wallet-id="${escapeHtml(wallet.id)}"
-              data-menu-kind="wallet"
-              title="${escapeHtml(t('account.menu'))}"
-              aria-label="${escapeHtml(t('account.menu'))}"
-              aria-haspopup="menu" aria-expanded="false"
-            >⋯</button>
-          </div>
-        `}
-        ${isMpc ? `
-          <div class="wallet-header-actions">
+              title="${exportLabel}"
+              aria-label="${exportLabel}"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 14V3m-4 4 4-4 4 4M5 13v6h14v-6"></path>
+              </svg>
+            </button>
+            ` : ''}
+            ${isMpc ? `
             <button
+              type="button"
               class="wallet-header-btn mpc-wallet-detail-btn"
               data-wallet-id="${escapeHtml(wallet.id)}"
               title="查看 MPC 钱包详情"
@@ -502,12 +486,12 @@ export class AccountListController {
                 <path d="M12 8h.01"></path>
               </svg>
             </button>
+            ` : ''}
           </div>
-        ` : ''}
       </div>
       <div class="account-list">
         ${accountHtml}
-        ${isHd ? `
+        ${canDeriveAccounts ? `
           <div class="add-account-item" data-wallet-id="${wallet.id}">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="12" cy="12" r="10"></circle>
@@ -530,7 +514,7 @@ export class AccountListController {
     container.innerHTML = `${inviteCards}${walletCards}`;
 
     this.renderAccountAvatars(container);
-    this.bindWalletListEvents(onAccountDetails, onAccountDelete, onAddAccount, onViewMnemonic, onViewPrivateKey);
+    this.bindWalletListEvents(onAccountDetails, onAccountDelete, onAddAccount, onViewMnemonic, onViewPrivateKey, onExportWallet);
   }
 
   renderPendingMpcInviteCard(invite) {
@@ -1061,19 +1045,13 @@ export class AccountListController {
       this.onViewPrivateKey?.(id);
     } else if (action === 'delete-account') {
       this.onOpenDeleteAccount?.(id);
-    } else if (action === 'view-mnemonic') {
-      this.onViewMnemonic?.(id);
     } else if (action === 'export-keyfile') {
       this.onExportAccountKeyfile?.(id);
-    } else if (action === 'export-wallet') {
-      this.onExportWallet?.(id);
-    } else if (action === 'no-mnemonic') {
-      // 只是说明,没有动作
     }
   }
 
   /**
-   * 打开账户/钱包的操作菜单。
+   * 打开账户操作菜单。
    *
    * 菜单挂在 document.body 上、用 fixed 定位——钱包卡片是 `overflow: hidden`
    * (`css/accounts.css` 的 `.wallet-card`),放在卡片里会被裁掉。
@@ -1091,17 +1069,10 @@ export class AccountListController {
       }
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'network-option' + (item.danger ? ' danger' : '') + (item.noteOnly ? ' note-only' : '');
+      btn.className = 'network-option' + (item.danger ? ' danger' : '');
       btn.textContent = item.label;
-      // 只是说明的项(比如「这个钱包没有助记词」):不是可点的动作,
-      // 做成按钮会让人以为点了有反应——所以做成不可点的说明文字。
-      if (item.noteOnly) {
-        btn.disabled = true;
-        btn.setAttribute('aria-disabled', 'true');
-      } else {
-        btn.dataset.action = item.action;
-        if (item.id) btn.dataset.id = item.id;
-      }
+      btn.dataset.action = item.action;
+      if (item.id) btn.dataset.id = item.id;
       if (item.note) {
         const note = document.createElement('div');
         note.className = 'network-option-note';
@@ -1142,22 +1113,7 @@ export class AccountListController {
     return items;
   }
 
-  /** 钱包菜单的项:按钱包类型给。 */
-  walletMenuItems(wallet) {
-    const items = [];
-    // HD 钱包才可能有助记词;而且得有那一份加密的助记词才看得见。
-    // (wallet 来自 GET_ALL_WALLETS,带着 encryptedMnemonic 字段。)
-    if (wallet.type === 'hd' && wallet.encryptedMnemonic) {
-      items.push({ action: 'view-mnemonic', id: wallet.id, label: t('account.menu.viewMnemonic') });
-    } else {
-      // 导入的钱包没有助记词:说明一下,免得用户以为漏了功能
-      items.push({ action: 'no-mnemonic', id: wallet.id, label: t('account.menu.noMnemonic'), noteOnly: true });
-    }
-    items.push({ action: 'export-wallet', id: wallet.id, label: t('account.menu.exportWallet') });
-    return items;
-  }
-
-  bindWalletListEvents(onAccountDetails, onAccountDelete, onAddAccount, onViewMnemonic, onViewPrivateKey) {
+  bindWalletListEvents(onAccountDetails, onAccountDelete, onAddAccount, onViewMnemonic, onViewPrivateKey, onExportWallet = this.onExportWallet) {
     const container = document.getElementById('walletList');
     if (!container) return;
 
@@ -1193,7 +1149,7 @@ export class AccountListController {
       });
     });
 
-    // 账户/钱包的「⋯」按钮:点开操作菜单
+    // 账户行的「⋯」按钮
     container.querySelectorAll('.account-menu-btn').forEach(btn => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -1202,15 +1158,9 @@ export class AccountListController {
           this.closeAccountMenu();
           return;
         }
-        if (btn.dataset.menuKind === 'wallet') {
-          const walletId = btn.dataset.walletId;
-          const wallet = (this.walletsById || new Map()).get(walletId);
-          this.openAccountMenu(btn, this.walletMenuItems(wallet || { id: walletId, type: 'imported' }));
-        } else {
-          const accountId = btn.dataset.accountId;
-          const account = (this.accountsById || new Map()).get(accountId);
-          this.openAccountMenu(btn, this.accountMenuItems(account || { id: accountId }));
-        }
+        const accountId = btn.dataset.accountId;
+        const account = this.accountsById.get(accountId);
+        this.openAccountMenu(btn, this.accountMenuItems(account || { id: accountId }));
       });
     });
 
@@ -1221,6 +1171,13 @@ export class AccountListController {
         if (onViewMnemonic) {
           onViewMnemonic(walletId);
         }
+      });
+    });
+
+    container.querySelectorAll('.export-wallet-btn').forEach(btn => {
+      btn.addEventListener('click', event => {
+        event.stopPropagation();
+        onExportWallet?.(btn.dataset.walletId);
       });
     });
 
