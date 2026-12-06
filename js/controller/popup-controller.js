@@ -618,7 +618,6 @@ export class PopupController {
 
   async updateBackupSyncStatus() {
     const badge = document.getElementById('backupSyncStatusBadge');
-    const badgeText = document.getElementById('backupSyncStatusText');
     if (!badge) return;
 
     try {
@@ -643,34 +642,32 @@ export class PopupController {
       let statusText = '同步状态未知';
       if (!enabled) {
         statusText = '同步已关闭';
-        badge.className = 'sync-status-badge disabled';
+        badge.className = 'sync-status-icon disabled';
       } else if (conflicts.length > 0) {
         statusText = `同步冲突 ${conflicts.length}`;
-        badge.className = 'sync-status-badge danger';
+        badge.className = 'sync-status-icon danger';
       } else if (!hasAuth) {
         statusText = '同步未登录';
-        badge.className = 'sync-status-badge sync-warning';
+        badge.className = 'sync-status-icon sync-warning';
+      } else if (latestSyncAt === 0) {
+        statusText = '尚未同步';
+        badge.className = 'sync-status-icon sync-warning';
+      } else if ((Date.now() - latestSyncAt) >= staleSyncThresholdMs) {
+        statusText = formatDate(latestSyncAt, 'relative');
+        badge.className = 'sync-status-icon sync-warning';
       } else {
-        statusText = latestSyncAt > 0 && (Date.now() - latestSyncAt) >= staleSyncThresholdMs
-          ? formatDate(latestSyncAt, 'relative')
-          : '已同步';
-        badge.className = 'sync-status-badge success';
+        statusText = '已同步';
+        badge.className = 'sync-status-icon success';
       }
 
       const pullText = settings?.lastPullAt ? formatLocaleDateTime(settings.lastPullAt) : '-';
       const pushText = settings?.lastPushAt ? formatLocaleDateTime(settings.lastPushAt) : '-';
       badge.title = `${statusText} · 最近拉取: ${pullText} · 最近推送: ${pushText}`;
-      badge.setAttribute('aria-label', statusText);
-      if (badgeText) {
-        badgeText.textContent = statusText;
-      }
+      badge.setAttribute('aria-label', `${statusText}，点击查看同步日志`);
     } catch (error) {
-      badge.className = 'sync-status-badge';
+      badge.className = 'sync-status-icon sync-unknown';
       badge.title = '同步状态未知';
-      badge.setAttribute('aria-label', '同步状态未知');
-      if (badgeText) {
-        badgeText.textContent = '同步状态未知';
-      }
+      badge.setAttribute('aria-label', '同步状态未知，点击查看同步日志');
     }
   }
 
@@ -1020,6 +1017,7 @@ export class PopupController {
     if (syncBadge) {
       syncBadge.addEventListener('click', async (event) => {
         event.preventDefault();
+        event.stopPropagation();
         await this.openBackupSyncLogsPageFromHeader();
       });
     }

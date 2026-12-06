@@ -33,6 +33,7 @@ function setupDom() {
     recipientAddress: { tagName: 'input' },
     amount: { tagName: 'input' },
     tokensContent: { tagName: 'div' },
+    backupSyncStatusBadge: { tagName: 'button' },
     backupSyncSection: { tagName: 'div' },
     siteSearchInput: { tagName: 'input' }
   });
@@ -138,6 +139,35 @@ test('openBackupSyncLogsPageFromHeader：直接打开日志审计并返回钱包
   await c.openBackupSyncLogsPageFromHeader();
   assert.equal(c.__stoppedPolling, true);
   assert.equal(c.__returnPage, 'walletPage');
+});
+
+test('updateBackupSyncStatus：用图标颜色表达云同步状态并保留无障碍名称', async () => {
+  let settings = {
+    enabled: true,
+    authMode: 'ucan',
+    ucanToken: 'token',
+    conflicts: [],
+    lastPushAt: new Date().toISOString()
+  };
+  const wallet = fakeWallet();
+  wallet.getBackupSyncSettings = async () => settings;
+  const c = new PopupController({ wallet, transaction: {}, network: {}, token: {} });
+
+  await c.updateBackupSyncStatus();
+  assert.equal(elements.backupSyncStatusBadge.className, 'sync-status-icon success');
+  assert.equal(elements.backupSyncStatusBadge.getAttribute('aria-label'), '已同步，点击查看同步日志');
+
+  settings = { ...settings, lastPushAt: new Date(Date.now() - 31 * 60 * 1000).toISOString() };
+  await c.updateBackupSyncStatus();
+  assert.equal(elements.backupSyncStatusBadge.className, 'sync-status-icon sync-warning');
+
+  settings = { ...settings, conflicts: [{}] };
+  await c.updateBackupSyncStatus();
+  assert.equal(elements.backupSyncStatusBadge.className, 'sync-status-icon danger');
+
+  settings = { enabled: false };
+  await c.updateBackupSyncStatus();
+  assert.equal(elements.backupSyncStatusBadge.className, 'sync-status-icon disabled');
 });
 
 test('lockWallet：调 wallet.lock + 清空 unlockPassword', async () => {
