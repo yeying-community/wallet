@@ -379,33 +379,34 @@ body {
   color: #fff;
 }
 
-.sync-status-badge {
+.sync-status-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  margin-top: 10px;
-  padding: 6px 10px;
-  border-radius: 999px;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 50%;
   border: none;
-  font-size: 12px;
-  font-weight: 500;
-  background: rgba(255, 255, 255, 0.14);
-  color: #ffffff;
+  background: transparent;
+  color: #e2e8f0;
   cursor: pointer;
-  width: 112px;
-  box-sizing: border-box;
-  max-width: 100%;
-  transition: background 0.2s ease, color 0.2s ease, opacity 0.2s ease;
+  transition: background-color 0.16s ease, color 0.16s ease;
 }
 
-.sync-status-badge:hover {
-  background: rgba(255, 255, 255, 0.18);
+.sync-status-icon:hover {
+  background: rgba(255, 255, 255, 0.14);
 }
 
-.sync-status-badge svg {
-  width: 12px;
-  height: 12px;
+.sync-status-icon:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.9);
+  outline-offset: 2px;
+}
+
+.sync-status-icon svg {
+  width: 16px;
+  height: 16px;
   flex-shrink: 0;
 }
 
@@ -422,24 +423,21 @@ body {
   justify-content: center;
 }
 
-.sync-status-badge.success {
-  background: rgba(255, 255, 255, 0.1);
-  color: rgba(255, 255, 255, 0.82);
+.sync-status-icon.success {
+  color: #86efac;
 }
 
-.sync-status-badge.sync-warning {
-  background: rgba(254, 243, 199, 0.24);
-  color: #fffbeb;
+.sync-status-icon.sync-warning {
+  color: #fde68a;
 }
 
-.sync-status-badge.danger {
-  background: rgba(254, 226, 226, 0.24);
-  color: #fef2f2;
+.sync-status-icon.danger {
+  color: #fca5a5;
 }
 
-.sync-status-badge.disabled {
-  background: rgba(255, 255, 255, 0.08);
-  color: rgba(248, 250, 252, 0.78);
+.sync-status-icon.disabled,
+.sync-status-icon.sync-unknown {
+  color: #cbd5e1;
 }
 
 .dropdown-arrow {
