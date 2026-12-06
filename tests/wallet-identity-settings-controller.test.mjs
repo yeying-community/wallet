@@ -5,7 +5,7 @@ import { createDocument } from './_helpers/dom-stub.js';
 let elements;
 let WalletIdentitySettingsController;
 
-function setup() {
+function setup(extraElements = {}) {
   const dom = createDocument({
     walletIdentityEndpointInput: { tagName: 'input' },
     walletIdentityStatusText: { tagName: 'p' },
@@ -24,6 +24,7 @@ function setup() {
     revokeWalletIdentityTotpBtn: { tagName: 'button' },
     walletIdentityPasskeyDeviceNameInput: { tagName: 'input', value: '' },
     walletIdentityPasskeyTypeSelect: { tagName: 'select', value: 'platform' },
+    ...extraElements
   });
   elements = dom.elements;
   globalThis.document = dom.document;
@@ -435,6 +436,44 @@ test('continueEmailVerification resumes the stored verification without relinkin
   assert.equal(values.get(`walletIdentityVerification:${endpoint}:${address}`), 'complete');
 });
 
+for (const errorCode of ['IDENTITY_EMAIL_VERIFICATION_EXPIRED', 'IDENTITY_EMAIL_VERIFICATION_NOT_FOUND', 'IDENTITY_EMAIL_VERIFICATION_INVALID']) {
+  test(`continueEmailVerification handles ${errorCode} for a pending code without local expiry`, async () => {
+    const endpoint = 'http://localhost:8100';
+    const address = '0x1111111111111111111111111111111111111111';
+    elements.walletIdentityEndpointInput.value = endpoint;
+    const values = new Map();
+    globalThis.localStorage = {
+      getItem: key => values.get(key) || null,
+      setItem: (key, value) => values.set(key, value)
+    };
+    const pending = { verificationId: 'old', email: 'person@example.test' };
+    const controller = new WalletIdentitySettingsController({
+      wallet: {
+        getCurrentAccount: async () => ({ address }),
+        confirmIdentityVerification: async () => { throw new Error(errorCode); }
+      }
+    });
+    controller.persistEmailVerificationState(endpoint, address, pending);
+    controller.promptVerificationCode = async () => '123456';
+    controller.renderIdentityVerificationAction = async () => {};
+    let edit;
+    controller.openIdentityEdit = async profile => { edit = profile; };
+
+    await controller.continueEmailVerification();
+
+    const saved = controller.loadEmailVerificationState(endpoint, address);
+    if (errorCode === 'IDENTITY_EMAIL_VERIFICATION_INVALID') {
+      assert.deepEqual(saved, pending);
+      assert.equal(edit, undefined);
+      assert.match(elements.walletIdentityEmailStatusText.textContent, /IDENTITY_EMAIL_VERIFICATION_INVALID/);
+    } else {
+      assert.ok(Date.parse(saved.expiresAt) <= Date.now());
+      assert.equal(edit.email, pending.email);
+      assert.deepEqual(edit, saved);
+    }
+  });
+}
+
 test('requestAndConfirmIdentity completes wallet identity verification without auto-registering passkey', async () => {
   const endpoint = 'http://127.0.0.1:8100';
   const address = '0x1111111111111111111111111111111111111111';
@@ -475,7 +514,17 @@ test('requestAndConfirmIdentity completes wallet identity verification without a
   assert.equal(values.get(`walletIdentityVerification:${endpoint}:${address}`), 'complete');
 });
 
-test('requestAndConfirmIdentity requests an avatar credential when avatar URI is provided', async () => {
+test('an expired pending verification reopens its profile and resumes only the newly requested challenge', async () => {
+  setup({
+    settingsPage: { _classes: 'page' },
+    walletIdentityEditPage: { _classes: 'page hidden' },
+    walletIdentityEditHint: {},
+    walletIdentityEditEndpoint: { tagName: 'input' },
+    walletIdentityEditUsername: { tagName: 'input' },
+    walletIdentityEditEmail: { tagName: 'input' },
+    walletIdentityEditAvatar: { tagName: 'input' },
+    confirmWalletIdentityEditBtn: { tagName: 'button' }
+  });
   const endpoint = 'http://127.0.0.1:8100';
   const address = '0x1111111111111111111111111111111111111111';
   elements.walletIdentityEndpointInput.value = endpoint;
@@ -504,7 +553,8 @@ test('requestAndConfirmIdentity requests an avatar credential when avatar URI is
       saveIdentityCredentials: async () => ({}),
       requestIdentityVerification: async (requestEndpoint, body) => {
         verificationRequests.push([requestEndpoint, body]);
-        return { verificationId: 'verification-1', email: 'person@example.com' };
+        if (verificationRequests.length === 1) throw new Error('SMTP unavailable');
+        return { verificationId: 'verification-1', expiresAt: new Date(Date.now() + 600_000).toISOString() };
       },
       confirmIdentityVerification: async (...args) => {
         verificationConfirms.push(args);
@@ -514,17 +564,47 @@ test('requestAndConfirmIdentity requests an avatar credential when avatar URI is
     transaction: { signMessage: async () => 'account-signature' },
     requestPassword: async () => 'wallet-password'
   });
-  controller.promptVerificationCode = async () => '123456';
-
-  const completed = await controller.requestAndConfirmIdentity({
+  const pending = {
+    verificationId: 'expired-id',
     username: 'person',
     email: 'person@example.com',
-    avatarUri: 'https://avatar.example/person.png'
-  });
+    avatarUri: 'https://avatar.example/person.png',
+    expiresAt: new Date(Date.now() - 1000).toISOString()
+  };
+  controller.persistVerificationState(endpoint, address, 'pending-email');
+  controller.persistEmailVerificationState(endpoint, address, pending);
+  const prompts = [];
+  controller.promptVerificationCode = async () => {
+    prompts.push(controller.loadEmailVerificationState(endpoint, address).verificationId);
+    return prompts.length === 1 ? '' : '123456';
+  };
 
-  assert.equal(completed, true);
-  assert.deepEqual(verificationRequests[0][1].types, ['email', 'username', 'avatar']);
-  assert.equal(verificationRequests[0][1].avatarUri, 'https://avatar.example/person.png');
+  await controller.renderIdentityVerificationAction();
+  assert.equal(elements.walletIdentityVerifyBtn.textContent, '重新发送验证码');
+  await controller.handleIdentityAction();
+  assert.equal(elements.walletIdentityEditPage.classList.contains('hidden'), false);
+  assert.equal(elements.walletIdentityEditEmail.value, pending.email);
+  assert.equal(elements.walletIdentityEditUsername.value, pending.username);
+  assert.equal(elements.walletIdentityEditAvatar.value, pending.avatarUri);
+  assert.equal(elements.confirmWalletIdentityEditBtn.textContent, '重新发送验证码');
+  assert.deepEqual(prompts, []);
+  assert.equal(verificationRequests.length, 0);
+  controller.closeIdentityEdit();
+  assert.equal(elements.settingsPage.classList.contains('hidden'), false);
+  await controller.handleIdentityAction();
+
+  await assert.rejects(controller.submitIdentityEdit(), /SMTP unavailable/);
+  assert.deepEqual(controller.loadEmailVerificationState(endpoint, address), pending);
+  await controller.handleIdentityAction();
+  await controller.submitIdentityEdit();
+  assert.deepEqual(prompts, ['verification-1']);
+  assert.equal(elements.walletIdentityVerifyBtn.textContent, '继续验证');
+  await controller.handleIdentityAction();
+  assert.equal(verificationRequests.length, 2);
+  assert.deepEqual(prompts, ['verification-1', 'verification-1']);
+  assert.equal(controller.loadEmailVerificationState(endpoint, address), null);
+  assert.deepEqual(verificationRequests[1][1].types, ['email', 'username', 'avatar']);
+  assert.equal(verificationRequests[1][1].avatarUri, pending.avatarUri);
   assert.deepEqual(verificationConfirms[0], [endpoint, 'verification-1', '123456', ['email', 'username', 'avatar']]);
 });
 

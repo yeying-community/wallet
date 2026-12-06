@@ -18,6 +18,9 @@ export const messagesZhCN = {
   'welcome.recover': '云端恢复钱包',
   'welcome.officialSite': '钱包官方网站 · wallet.yeying.pub',
   'wallet.transfer': '转账',
+  'wallet.create': '创建钱包',
+  'wallet.import': '导入钱包',
+  'wallet.exportAll': '导出全部钱包',
   'wallet.tokens': '通证',
   'wallet.collectibles': '藏品',
   'wallet.activity': '活动',
@@ -110,7 +113,6 @@ export const messagesZhCN = {
   'account.menu.deleteAccount': '删除账户',
   'account.menu.viewMnemonic': '查看助记词',
   'account.menu.exportWallet': '加密导出这个钱包',
-  'account.menu.noMnemonic': '这个账户是用私钥导入的,钱包里没有助记词',
   'wallet.exportOneWalletTitle': '导出「{name}」',
   'wallet.exportOneWalletFallbackName': '这个钱包'
 };

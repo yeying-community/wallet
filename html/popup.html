@@ -861,15 +861,16 @@
         <div class="page-header">
           <button class="back-btn">←</button>
           <h2>账户管理</h2>
-          <div class="page-actions">
-            <div class="accounts-menu">
-              <button id="accountsMenuBtn" class="btn btn-secondary btn-small btn-icon" type="button" aria-haspopup="menu" aria-expanded="false" title="钱包操作">⋯</button>
-              <div id="accountsMenu" class="network-menu hidden" role="menu">
-                <button type="button" class="network-option" id="accountsCreateWalletBtn">创建钱包</button>
-                <button type="button" class="network-option" id="accountsImportWalletBtn">导入钱包</button>
-                <button type="button" class="network-option" id="accountsExportBtn">导出钱包</button>
-              </div>
-            </div>
+          <div class="page-actions accounts-header-actions">
+            <button type="button" id="accountsCreateWalletBtn" class="accounts-header-icon-btn" title="创建钱包" aria-label="创建钱包" data-i18n-title="wallet.create" data-i18n-aria-label="wallet.create">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H20v14H5.5A2.5 2.5 0 0 1 3 16.5z"></path><path d="M3 8h17M14 13h5M16.5 10.5v5"></path></svg>
+            </button>
+            <button type="button" id="accountsImportWalletBtn" class="accounts-header-icon-btn" title="导入钱包" aria-label="导入钱包" data-i18n-title="wallet.import" data-i18n-aria-label="wallet.import">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m-4-4 4 4 4-4"></path><path d="M5 15v4h14v-4"></path></svg>
+            </button>
+            <button type="button" id="accountsExportBtn" class="accounts-header-icon-btn" title="导出全部钱包" aria-label="导出全部钱包" data-i18n-title="wallet.exportAll" data-i18n-aria-label="wallet.exportAll">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14V3m-4 4 4-4 4 4"></path><path d="M5 13v6h14v-6"></path></svg>
+            </button>
           </div>
         </div>
 
@@ -1472,7 +1473,7 @@
           <h2>变更验证资料</h2>
         </div>
         <div class="settings-body wallet-identity-details">
-          <p class="settings-card-description">选择地址并填写用户名、邮箱和头像 URI，确认后将向邮箱发送验证码。</p>
+          <p id="walletIdentityEditHint" class="settings-card-description">选择地址并填写用户名、邮箱和头像 URI，确认后将向邮箱发送验证码。</p>
           <div class="form-group"><label for="walletIdentityEditEndpoint">身份服务地址</label><input id="walletIdentityEditEndpoint" class="input" type="url" autocomplete="url" /></div>
           <div class="form-group"><label for="walletIdentityEditAddress">钱包地址</label><select id="walletIdentityEditAddress" class="input"></select></div>
           <div class="form-group"><label for="walletIdentityEditUsername">用户名</label><input id="walletIdentityEditUsername" class="input" autocomplete="username" /></div>

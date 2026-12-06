@@ -365,6 +365,50 @@ test('只导一个钱包:文件里只有那个钱包的账户', async () => {
   assert.equal(payload.wallets[0].accounts[0].namespace, 'eip155');
 });
 
+test('只导一个钱包时一起导出并恢复绑定该钱包地址的 Wallet Identity', async () => {
+  await clearAllData();
+  const { wallet, mainAccount } = await createHDWallet('Identity wallet', PASSWORD);
+  await saveWallet(wallet);
+  await saveAccount(mainAccount);
+  const identity = await createWalletIdentity();
+  const identityId = identity.document.walletIdentityId;
+  const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const walletCredential = `${encode({ alg: 'none' })}.${encode({ vc: {
+    type: ['VerifiableCredential', 'WalletAccountCredential'],
+    credentialSubject: {
+      id: identity.document.id,
+      chainKey: mainAccount.chainKey,
+      address: mainAccount.address
+    }
+  } })}.signature`;
+  await saveEncryptedIdentity(identityId, {
+    ...identity,
+    credentials: [{ credential: walletCredential, type: ['VerifiableCredential', 'WalletAccountCredential'] }]
+  }, PASSWORD);
+  await saveIdentityCredentials(identityId, [{ credential: walletCredential, type: ['VerifiableCredential', 'WalletAccountCredential'] }]);
+
+  const exported = await handleExportAccountsFile(PASSWORD, 'http://localhost:8100', { walletId: wallet.id });
+  assert.equal(exported.success, true);
+  assert.equal(exported.identityCount, 1);
+  const payload = await decryptObject(exported.file.ciphertext, PASSWORD);
+  assert.equal(payload.wallets.length, 1);
+  assert.equal(payload.wallets[0].name, wallet.name);
+  assert.equal(payload.selectedAddress, mainAccount.address);
+  assert.equal(payload.selectedIdentityId, identityId);
+  assert.equal(payload.identityEndpoint, 'http://localhost:8100');
+  assert.deepEqual(payload.identities[0].credentials[0], {
+    credential: walletCredential,
+    type: ['VerifiableCredential', 'WalletAccountCredential']
+  });
+
+  await clearAllData();
+  const imported = await handleImportAccountsFile(exported.file, PASSWORD);
+  assert.equal(imported.success, true);
+  assert.equal(imported.importedIdentities, 1);
+  const restoredIdentity = await getIdentity(identityId);
+  assert.deepEqual(restoredIdentity.credentials[0], payload.identities[0].credentials[0]);
+});
+
 test('只导一个钱包:不存在的钱包 id 要报错,不是静默导出全部', async () => {
   await clearAllData();
   const hd = await createHDWallet('Primary', PASSWORD);
