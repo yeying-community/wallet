@@ -32,6 +32,7 @@ const IMPORT_FIELD_IDS = [
   'importMnemonic',
   'importPrivateKey',
   'importWalletPassword',
+  'importBackupPassword',
   'importAccountsFile',
   'importZhixingPassphrase'
 ];
@@ -457,6 +458,7 @@ export class ImportWalletController {
     const importType = source === 'file' ? 'file' : methodType;
     const origin = getPageOrigin('importPage', 'welcome');
     const useExistingPassword = origin === 'accounts';
+    const backupPassword = document.getElementById('importBackupPassword')?.value || password;
 
     if (source === 'custody') {
       try {
@@ -472,6 +474,11 @@ export class ImportWalletController {
     }
     if (!password || password.length < 8) {
       showError(useExistingPassword ? '请输入当前密码（至少8位）' : '密码至少需要8位字符');
+      return;
+    }
+
+    if (importType === 'file' && (!backupPassword || backupPassword.length < 8)) {
+      showError('请输入备份文件密码（至少8位）');
       return;
     }
 
@@ -541,7 +548,7 @@ export class ImportWalletController {
         }
         let result;
         try {
-          result = await this.wallet.importAccountsFile(parsed, password);
+          result = await this.wallet.importAccountsFile(parsed, password, { backupPassword });
         } catch (error) {
           if (!error?.requirePassword || !this.promptPassword) throw error;
           hideWaiting();
@@ -553,14 +560,14 @@ export class ImportWalletController {
             placeholder: '输入修改前的钱包密码',
             onConfirm: async (value) => {
               if (!value || value.length < 8) throw new Error('旧钱包密码至少需要8位字符');
-              recoveredResult = await this.wallet.importAccountsFile(parsed, password, { identityPassword: value });
+              recoveredResult = await this.wallet.importAccountsFile(parsed, password, { backupPassword, identityPassword: value });
             }
           });
           if (legacyPassword && recoveredResult) {
             result = recoveredResult;
           } else {
             showWaiting();
-            result = await this.wallet.importAccountsFile(parsed, password, { skipInvalidIdentities: true });
+            result = await this.wallet.importAccountsFile(parsed, password, { backupPassword, skipInvalidIdentities: true });
           }
         }
         const identityEndpoint = normalizeIdentityNodeEndpoint(result?.identityEndpoint);

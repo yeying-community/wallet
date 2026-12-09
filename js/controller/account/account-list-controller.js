@@ -227,7 +227,7 @@ export class AccountListController {
     const passwordInput = document.getElementById('importWalletPassword');
 
     if (passwordLabel) {
-      passwordLabel.textContent = '当前密码';
+      passwordLabel.textContent = '当前本机钱包密码';
     }
     if (passwordInput) {
       passwordInput.placeholder = '输入当前密码';

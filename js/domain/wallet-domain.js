@@ -771,6 +771,7 @@ export class WalletDomain extends BaseDomain {
     return this._sendMessage(WalletMessageType.IMPORT_ACCOUNTS_FILE, {
       file,
       password,
+      backupPassword: options?.backupPassword,
       identityPassword: options?.identityPassword || '',
       skipInvalidIdentities: Boolean(options?.skipInvalidIdentities)
     });

@@ -73,6 +73,8 @@ test('脱敏：敏感键被剔除，标量保留，非标量忽略', async () =>
       chainId: 1,
       ok: true,
       password: 'hunter2',
+      backupPassword: 'file-password',
+      identityPassword: 'legacy-password',
       privateKey: '0xdeadbeef',
       mnemonic: 'test test ...',
       token: 'ucan-xyz',

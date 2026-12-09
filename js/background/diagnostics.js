@@ -21,6 +21,8 @@ const MAX_STRING_LEN = 200;
 const SENSITIVE_KEYS = new Set([
   'password',
   'oldpassword',
+  'backuppassword',
+  'identitypassword',
   'newpassword',
   'privatekey',
   'encryptedprivatekey',

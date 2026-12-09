@@ -404,7 +404,7 @@ export class WelcomeController {
     const passwordInput = document.getElementById('importWalletPassword');
 
     if (passwordLabel) {
-      passwordLabel.textContent = '密码';
+      passwordLabel.textContent = '设置本机钱包密码';
     }
     if (passwordInput) {
       passwordInput.placeholder = '至少8位字符';

@@ -1156,6 +1156,7 @@ const popupHandlers = new Map([
     identityPassword: data?.identityPassword
   })],
   [WalletMessageType.IMPORT_ACCOUNTS_FILE, async (data) => await handleImportAccountsFile(data?.file, data?.password, {
+    backupPassword: data?.backupPassword,
     identityPassword: data?.identityPassword,
     skipInvalidIdentities: data?.skipInvalidIdentities
   })],
