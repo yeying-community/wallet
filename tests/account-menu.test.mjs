@@ -53,17 +53,19 @@ test('HD 钱包保留助记词图标;导入的钱包没有', () => {
   assert.doesNotMatch(imported, /view-mnemonic-btn/);
 });
 
-test('只有保存着助记词的 HD 钱包显示添加账户入口', () => {
+test('只有保存着助记词的 HD 钱包在 header 显示添加账户图标', () => {
   const hd = render([{ ...HD_WALLET, encryptedMnemonic: 'encrypted-mnemonic' }]).html;
-  assert.match(hd, /add-account-item/);
+  assert.match(hd, /wallet-header-btn add-account-btn/);
+  assert.match(hd, /aria-label="添加账户"/);
+  assert.doesNotMatch(hd, /add-account-item/);
   const importedPrivateKey = render([{
     ...ZHIXING_WALLET,
     type: 'imported',
     encryptedMnemonic: undefined
   }]).html;
-  assert.doesNotMatch(importedPrivateKey, /add-account-item/);
+  assert.doesNotMatch(importedPrivateKey, /add-account-btn/);
   const hdWithoutMnemonic = render([{ ...HD_WALLET, encryptedMnemonic: undefined }]).html;
-  assert.doesNotMatch(hdWithoutMnemonic, /add-account-item/);
+  assert.doesNotMatch(hdWithoutMnemonic, /add-account-btn/);
 });
 
 test('账户菜单的项:查看私钥、加密导出、删除账户', () => {

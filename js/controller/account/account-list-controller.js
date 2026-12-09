@@ -446,6 +446,19 @@ export class AccountListController {
             ${canDeriveAccounts ? `
             <button
               type="button"
+              class="wallet-header-btn add-account-btn"
+              data-wallet-id="${escapeHtml(wallet.id)}"
+              title="添加账户"
+              aria-label="添加账户"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <path d="M12 5v14M5 12h14"></path>
+              </svg>
+            </button>
+            ` : ''}
+            ${canDeriveAccounts ? `
+            <button
+              type="button"
               class="wallet-header-btn view-mnemonic-btn"
               data-wallet-id="${escapeHtml(wallet.id)}"
               title="查看助记词"
@@ -491,16 +504,6 @@ export class AccountListController {
       </div>
       <div class="account-list">
         ${accountHtml}
-        ${canDeriveAccounts ? `
-          <div class="add-account-item" data-wallet-id="${wallet.id}">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <circle cx="12" cy="12" r="10"></circle>
-              <line x1="12" y1="8" x2="12" y2="16"></line>
-              <line x1="8" y1="12" x2="16" y2="12"></line>
-            </svg>
-            添加账户
-          </div>
-        ` : ''}
         ${isMpc ? `
           <div class="mpc-wallet-actions">
             <button class="mpc-wallet-action-btn mpc-participant-change-btn" data-action="add">增加参与方</button>
@@ -1223,10 +1226,10 @@ export class AccountListController {
       });
     });
 
-    container.querySelectorAll('.add-account-item').forEach(item => {
-      item.addEventListener('click', (e) => {
+    container.querySelectorAll('.add-account-btn').forEach(button => {
+      button.addEventListener('click', (e) => {
         e.stopPropagation();
-        const walletId = item.dataset.walletId;
+        const walletId = button.dataset.walletId;
         if (onAddAccount) {
           onAddAccount(walletId);
         }

@@ -2,7 +2,7 @@
  * 地址处理工具函数
  *
  * 本文件保留 EVM-only helper（`isValidAddress` / `normalizeAddress` /
- * `isSameAddress` / `generateAvatar` 等），Tron-aware 调用方请改走
+ * `isSameAddress` 等），Tron-aware 调用方请改走
  * `address-normalize.js` 的 `normalizeAddressForFamily` /
  * `compareAddresses` / `isValidAddressForFamily`，避免 Tron Base58
  * case-sensitive 字符串被错误折叠为同地址。
@@ -140,12 +140,12 @@ export function isSameAddress(address1, address2) {
 
 /**
  * 生成基于地址的头像（Identicon 风格）
- * @param {string} address - 以太坊地址
+ * @param {string} address - 任意链的账户地址
  * @param {string|number} size - 尺寸
  * @returns {HTMLCanvasElement}
  */
 export function generateAvatar(address, size = 48) {
-  if (!isValidAddress(address)) {
+  if (typeof address !== 'string' || !address.trim()) {
     throw new Error('Invalid address for avatar generation');
   }
   
@@ -155,7 +155,8 @@ export function generateAvatar(address, size = 48) {
   const ctx = canvas.getContext('2d');
   
   // 使用地址生成颜色和图案
-  const hash = address.slice(2); // 移除 '0x'
+  // EVM 地址沿用原图案。其他格式使用完整地址生成十六进制种子，保留大小写。
+  const hash = isValidAddress(address) ? address.slice(2) : ethers.id(address).slice(2);
   
   // 生成背景渐变色
   const color1 = '#' + hash.slice(0, 6);
@@ -195,7 +196,7 @@ export function generateAvatar(address, size = 48) {
 
 /**
  * 获取地址的 Data URL 格式头像
- * @param {string} address - 以太坊地址
+ * @param {string} address - 任意链的账户地址
  * @param {string|number} size - 尺寸
  * @param {string} format - 图片格式
  * @returns {string}
