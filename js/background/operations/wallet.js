@@ -1456,6 +1456,10 @@ function importDedupeKey(address, namespace) {
   return normalizeAddressForFamily(address, namespace) || `${namespace || 'eip155'}:${String(address || '')}`;
 }
 
+function normalizeMnemonicForComparison(mnemonic) {
+  return String(mnemonic || '').trim().split(/\s+/).filter(Boolean).join(' ').toLowerCase();
+}
+
 export async function handleImportAccountsFile(file, password, options = {}) {
   if (!file || file.format !== 'yeying-wallet-accounts' || ![1, 2].includes(file.version) || !file.ciphertext) {
     return { success: false, error: '不支持的账户备份文件' };
@@ -1473,9 +1477,10 @@ export async function handleImportAccountsFile(file, password, options = {}) {
     if (payload?.format !== 'yeying-wallet-accounts' || ![1, 2].includes(payload?.version) || !Array.isArray(payload.wallets)) {
       return { success: false, error: '账户备份内容无效' };
     }
+    const existingAccounts = Object.values(await getAccounts())
+      .filter(account => account?.address);
     const existingAddresses = new Set(
-      Object.values(await getAccounts())
-        .filter(account => account?.address)
+      existingAccounts
         .map(account => importDedupeKey(account.address, account.namespace))
     );
     let imported = 0;
@@ -1529,33 +1534,83 @@ export async function handleImportAccountsFile(file, password, options = {}) {
         // 按主账户的链恢复:波场 / 索拉纳 / 比特币 HD 钱包不能被当成以太坊 HD 钱包重建
         const preview = await importHDWalletByNamespace(firstMeta.name || '导入账户', source.mnemonic, password, firstMeta);
         if (!preview) { skipped += sourceAccounts.length || 1; continue; }
-        if (existingAddresses.has(importDedupeKey(preview.mainAccount.address, preview.mainAccount.namespace))) {
+        const mainAccountKey = importDedupeKey(preview.mainAccount.address, preview.mainAccount.namespace);
+        let matchingExistingWallet = null;
+        if (existingAddresses.has(mainAccountKey)) {
+          for (const account of existingAccounts) {
+            if (importDedupeKey(account.address, account.namespace) !== mainAccountKey || account.index !== 0) continue;
+            const wallet = await getWallet(account.walletId);
+            if (!wallet || wallet.type !== WALLET_TYPE.HD) continue;
+            try {
+              const localMnemonic = await getWalletMnemonic(wallet, password);
+              if (normalizeMnemonicForComparison(localMnemonic) === normalizeMnemonicForComparison(source.mnemonic)) {
+                matchingExistingWallet = wallet;
+                break;
+              }
+            } catch {
+              // An address match alone is insufficient to merge accounts into a wallet
+              // whose local mnemonic cannot be verified with the current password.
+            }
+          }
+        }
+
+        if (existingAddresses.has(mainAccountKey) && !matchingExistingWallet) {
           skipped += sourceAccounts.length || 1;
           continue;
         }
-        preview.wallet.name = source.name || preview.wallet.name;
-        await saveWallet(preview.wallet);
-        Object.assign(preview.mainAccount, {
-          name: firstMeta.name || preview.mainAccount.name,
-          username: firstMeta.username || '',
-          usernameUpdatedAt: firstMeta.usernameUpdatedAt || 0
-        });
-        await saveAccount(preview.mainAccount);
-        if (!firstImportedAccountId) firstImportedAccountId = preview.mainAccount.id;
-        existingAddresses.add(importDedupeKey(preview.mainAccount.address, preview.mainAccount.namespace));
-        imported += 1;
+
+        const targetWallet = matchingExistingWallet || preview.wallet;
+        const mergingExistingWallet = Boolean(matchingExistingWallet);
+        if (!mergingExistingWallet) {
+          targetWallet.name = source.name || targetWallet.name;
+          await saveWallet(targetWallet);
+          Object.assign(preview.mainAccount, {
+            name: firstMeta.name || preview.mainAccount.name,
+            username: firstMeta.username || '',
+            usernameUpdatedAt: firstMeta.usernameUpdatedAt || 0
+          });
+          await saveAccount(preview.mainAccount);
+          existingAccounts.push(preview.mainAccount);
+          if (!firstImportedAccountId) firstImportedAccountId = preview.mainAccount.id;
+          existingAddresses.add(mainAccountKey);
+          imported += 1;
+        } else {
+          // Reuse the matching local HD wallet so missing derived accounts join
+          // its existing walletId instead of creating a second wallet record.
+          skipped += 1;
+          if (!targetWallet.name && source.name) targetWallet.name = source.name;
+        }
+
+        const walletAccountsByIndex = new Map(
+          existingAccounts
+            .filter(account => account.walletId === targetWallet.id && Number.isInteger(account.index))
+            .map(account => [account.index, account])
+        );
         for (const meta of sourceAccounts.filter(account => Number.isInteger(account.index) && account.index > 0).sort((a, b) => a.index - b.index)) {
-          const account = await deriveSubAccountByNamespace(preview.wallet, meta.index, meta, password);
+          const account = await deriveSubAccountByNamespace(targetWallet, meta.index, meta, password);
           if (!account) { skipped += 1; continue; }
+          const accountAtIndex = walletAccountsByIndex.get(meta.index);
+          if (accountAtIndex) {
+            // Keep an existing account at this HD index intact. A matching address
+            // is a duplicate, while a mismatch needs manual resolution.
+            skipped += 1;
+            continue;
+          }
           if (existingAddresses.has(importDedupeKey(account.address, account.namespace))) { skipped += 1; continue; }
           account.username = meta.username || '';
           account.usernameUpdatedAt = meta.usernameUpdatedAt || 0;
           await saveAccount(account);
+          existingAccounts.push(account);
+          walletAccountsByIndex.set(account.index, account);
           existingAddresses.add(importDedupeKey(account.address, account.namespace));
           imported += 1;
-          preview.wallet.accountCount = Math.max(preview.wallet.accountCount || 1, meta.index + 1);
+          if (!firstImportedAccountId) firstImportedAccountId = account.id;
+          targetWallet.accountCount = Math.max(targetWallet.accountCount || 1, meta.index + 1);
         }
-        await saveWallet(preview.wallet);
+        const highestAccountIndex = Array.from(walletAccountsByIndex.keys())
+          .reduce((highest, index) => Math.max(highest, index), 0);
+        targetWallet.accountCount = Math.max(targetWallet.accountCount || 1, highestAccountIndex + 1);
+        await saveWallet(targetWallet);
       } else if (source.type === WALLET_TYPE.IMPORTED && Array.isArray(source.privateKeys)) {
         for (let index = 0; index < source.privateKeys.length; index += 1) {
           const meta = sourceAccounts[index] || {};
