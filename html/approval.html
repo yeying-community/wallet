@@ -46,10 +46,10 @@
             <label class="unlock-label" for="unlockPassword" data-i18n="common.password">密码</label>
             <input type="password" id="unlockPassword" class="unlock-input" data-i18n-placeholder="wallet.unlock.passwordPlaceholder" placeholder="输入密码" />
           </div>
-          <div class="warning-box">⚠️ <span data-i18n="approval.unlock.warning">解锁后会继续当前网站的授权流程</span></div>
         </div>
 
         <div class="request-footer">
+          <div class="warning-box">⚠️ <span data-i18n="approval.unlock.warning">解锁后会继续当前网站的授权流程</span></div>
           <div class="button-group">
             <button id="cancelUnlock" class="btn btn-secondary" data-i18n="common.cancel">取消</button>
             <button id="approveUnlock" class="btn btn-primary" data-i18n="approval.unlock.continue">解锁并继续</button>
@@ -96,10 +96,10 @@
           </div>
 
           <div id="connectFlowHint" class="flow-hint hidden"></div>
-          <div class="warning-box" id="connectWarning">⚠️ 只连接您信任的网站</div>
         </div>
 
         <div class="request-footer">
+          <div class="warning-box" id="connectWarning">⚠️ 只连接您信任的网站</div>
           <div class="button-group">
             <button id="rejectConnect" class="btn btn-secondary" data-i18n="approval.connect.reject">拒绝</button>
             <button id="approveConnect" class="btn btn-primary" data-i18n="approval.connect.approve">连接</button>
@@ -119,9 +119,9 @@
             <h3>此网站请求读取：</h3>
             <div id="profileFieldList"></div>
           </div>
-          <div class="warning-box">邮箱和用户名将提供给此网站，请确认网站可信。</div>
         </div>
         <div class="request-footer">
+          <div class="warning-box">邮箱和用户名将提供给此网站，请确认网站可信。</div>
           <div class="button-group">
             <button id="rejectProfile" class="btn btn-secondary">拒绝</button>
             <button id="approveProfile" class="btn btn-primary">允许</button>
@@ -163,10 +163,10 @@
               <span class="detail-value" id="txData"></span>
             </div>
           </div>
-          <div class="warning-box">⚠️ 请仔细检查交易详情，确认后将无法撤销</div>
         </div>
 
         <div class="request-footer">
+          <div class="warning-box">⚠️ 请仔细检查交易详情，确认后将无法撤销</div>
           <div class="button-group">
             <button id="rejectTx" class="btn btn-secondary" data-i18n="approval.connect.reject">拒绝</button>
             <button id="approveTx" class="btn btn-primary" data-i18n="approval.transaction.approve">确认</button>
@@ -273,13 +273,11 @@
               <summary>查看原始消息</summary>
               <div class="message-content" id="recapRaw"></div>
             </details>
-            <div class="warning-box">
-              ⚠️ 签名可能授权网站执行操作，请确认消息内容
-            </div>
           </div>
         </div>
 
         <div class="request-footer">
+          <div id="recapWarning" class="warning-box hidden">⚠️ 签名可能授权网站执行操作，请确认消息内容</div>
           <div class="button-group">
             <button id="rejectSign" class="btn btn-secondary" data-i18n="approval.connect.reject">拒绝</button>
             <button id="approveSign" class="btn btn-primary" data-i18n="approval.sign.approve">签名</button>
@@ -304,7 +302,6 @@
           </div>
           <h3 id="zhixingSummaryTitle"></h3>
           <ul class="message-content" id="zhixingLines" style="padding-left: 18px"></ul>
-          <div class="warning-box hidden" id="zhixingRisk"></div>
           <details id="zhixingRawWrap" class="recap-raw hidden">
             <summary>查看操作原文</summary>
             <div class="message-content" id="zhixingRaw" style="white-space: pre-wrap"></div>
@@ -312,6 +309,7 @@
         </div>
 
         <div class="request-footer">
+          <div class="warning-box hidden" id="zhixingRisk"></div>
           <div class="button-group">
             <button id="rejectZhixing" class="btn btn-secondary">拒绝</button>
             <button id="approveZhixing" class="btn btn-primary">确认</button>
@@ -353,12 +351,10 @@
               <span class="detail-value" id="chainExplorer"></span>
             </div>
           </div>
-          <div class="warning-box">
-            ⚠️ 请确认网络信息准确，恶意网络可能导致资产损失
-          </div>
         </div>
 
         <div class="request-footer">
+          <div class="warning-box">⚠️ 请确认网络信息准确，恶意网络可能导致资产损失</div>
           <div class="button-group">
             <button id="rejectAddChain" class="btn btn-secondary">拒绝</button>
             <button id="approveAddChain" class="btn btn-primary">添加</button>
@@ -403,12 +399,10 @@
               <span class="detail-value" id="assetDecimals"></span>
             </div>
           </div>
-          <div class="warning-box">
-            ⚠️ 任何人都可以创建代币，请确认代币合约地址
-          </div>
         </div>
 
         <div class="request-footer">
+          <div class="warning-box">⚠️ 任何人都可以创建代币，请确认代币合约地址</div>
           <div class="button-group">
             <button id="rejectWatchAsset" class="btn btn-secondary">拒绝</button>
             <button id="approveWatchAsset" class="btn btn-primary">添加</button>

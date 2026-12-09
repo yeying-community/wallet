@@ -217,6 +217,7 @@ class ApprovalApp {
     [
       'siweSection',
       'recapSection',
+      'recapWarning',
       'siweWarnings'
     ].forEach((id) => {
       const el = document.getElementById(id);
@@ -1577,6 +1578,7 @@ class ApprovalApp {
     }
     if (recapSection) {
       recapSection.classList.remove('hidden');
+      document.getElementById('recapWarning').classList.remove('hidden');
     }
     if (messageEl) {
       messageEl.textContent = rawMessage;

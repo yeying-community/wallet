@@ -30,6 +30,7 @@ body {
   flex-direction: column;
   height: 100%;
   min-height: 0;
+  overflow-y: auto;
 }
 
 .request-header {
@@ -40,19 +41,16 @@ body {
   flex: 1 1 auto;
   overflow-y: auto;
   padding-right: 4px;
-  min-height: 0;
+  min-height: min(6rem, 25vh);
   padding-bottom: 4px;
-  -ms-overflow-style: none;
-  scrollbar-width: none;
-}
-
-.request-body::-webkit-scrollbar {
-  width: 0;
-  height: 0;
+  scrollbar-width: thin;
 }
 
 .request-footer {
   flex: 0 0 auto;
+  display: grid;
+  gap: 10px;
+  padding-top: 12px;
 }
 
 .site-info {
@@ -80,6 +78,26 @@ body {
   font-weight: 600;
   color: #333;
   word-break: break-all;
+}
+
+/* Leave room for the password and the action notice at the default popup height. */
+#unlockRequest .site-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+}
+
+#unlockRequest .site-icon {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  margin: 0;
+  font-size: 18px;
+}
+
+#unlockRequest .site-url {
+  text-align: start;
 }
 
 .permission-list {
@@ -450,11 +468,11 @@ body {
 .button-group {
   display: flex;
   gap: 10px;
-  margin-top: 20px;
 }
 
 .button-group button {
   flex: 1;
+  margin: 0;
 }
 
 .waiting-card {
@@ -501,7 +519,8 @@ body {
   border: 1px solid #ffc107;
   border-radius: 8px;
   padding: 12px;
-  margin: 20px 0 8px;
+  margin: 0;
+  overflow-wrap: anywhere;
   font-size: 13px;
   color: #856404;
 }
