@@ -30,6 +30,7 @@ function setupDom() {
     importMnemonic: { tagName: 'textarea' },
     importPrivateKey: { tagName: 'input' },
     importWalletPassword: { tagName: 'input' },
+    importBackupPassword: { tagName: 'input' },
     importAccountsFile: { tagName: 'input' },
     importAccountsFileName: { tagName: 'span' },
     importWalletNameGroup: { tagName: 'div' },
@@ -71,6 +72,7 @@ function fillImportSecrets() {
   elements.importMnemonic.value = 'test test test test test test test test test test test junk';
   elements.importPrivateKey.value = '0xabc';
   elements.importWalletPassword.value = 'Secret-Pass-123';
+  elements.importBackupPassword.value = 'Backup-Pass-123';
   elements.importMethodPrivateKeyOption.classList.add('active');
   elements.importMethodMnemonicOption.classList.remove('active');
   elements.mnemonicImportSection.classList.add('hidden');
@@ -82,6 +84,7 @@ function assertImportFormCleared() {
   assert.equal(elements.importMnemonic.value, '');
   assert.equal(elements.importPrivateKey.value, '');
   assert.equal(elements.importWalletPassword.value, '');
+  assert.equal(elements.importBackupPassword.value, '');
   assert.ok(elements.importMethodMnemonicOption.classList.contains('active'));
   assert.ok(!elements.importMethodPrivateKeyOption.classList.contains('active'));
   assert.ok(!elements.mnemonicImportSection.classList.contains('hidden'));
@@ -141,7 +144,7 @@ test('首次导入入口：打开导入页前清空上次残留的敏感输入',
   fillImportSecrets();
   const c = new WelcomeController();
   c.prepareImportFormForNewWallet();
-  assert.equal(elements.importPasswordLabel.textContent, '密码');
+  assert.equal(elements.importPasswordLabel.textContent, '设置本机钱包密码');
   assert.equal(elements.importWalletPassword.placeholder, '至少8位字符');
   assertImportFormCleared();
 });
@@ -300,7 +303,7 @@ test('账户管理导入入口：打开导入页前清空首次导入残留的�
   fillImportSecrets();
   const c = new AccountListController({ wallet: {} });
   c.prepareImportFormForExistingWallet();
-  assert.equal(elements.importPasswordLabel.textContent, '当前密码');
+  assert.equal(elements.importPasswordLabel.textContent, '当前本机钱包密码');
   assert.equal(elements.importWalletPassword.placeholder, '输入当前密码');
   assertImportFormCleared();
 });
@@ -322,7 +325,8 @@ function prepareEncryptedFileImport() {
     if (selector === '.import-source-tab.active') return elements.fileSourceTab;
     return querySelector(selector);
   };
-  elements.importWalletPassword.value = 'Backup-Pass-123';
+  elements.importWalletPassword.value = 'Local-Pass-456';
+  elements.importBackupPassword.value = 'Backup-Pass-123';
   elements.importAccountsFile.files = [{
     async text() { return JSON.stringify({ format: 'yeying-wallet-accounts', version: 2, ciphertext: {} }); }
   }];
@@ -341,11 +345,29 @@ async function withImmediateTimeout(callback) {
   }
 }
 
+test('文件密码留空时使用本机钱包密码解密备份', async () => {
+  prepareEncryptedFileImport();
+  elements.importBackupPassword.value = '';
+  let received;
+  const controller = new ImportWalletController({
+    wallet: {
+      async importAccountsFile(_file, password, options) {
+        received = [password, options.backupPassword];
+        return { imported: 1, skipped: 0 };
+      }
+    }
+  });
+  await withImmediateTimeout(() => controller.handleImportWallet());
+  assert.deepEqual(received, ['Local-Pass-456', 'Local-Pass-456']);
+});
+
 test('备份中的历史 Identity 密码可输入旧钱包密码完成恢复', async () => {
   prepareEncryptedFileImport();
   const calls = [];
   const wallet = {
-    async importAccountsFile(_file, _password, options = {}) {
+    async importAccountsFile(_file, password, options = {}) {
+      assert.equal(password, 'Local-Pass-456');
+      assert.equal(options.backupPassword, 'Backup-Pass-123');
       calls.push(options);
       if (calls.length === 1) {
         const error = new Error('备份中的 Wallet Identity 仍由修改前的钱包密码保护');
@@ -381,7 +403,9 @@ test('取消输入旧钱包密码后降级恢复账户并显示 Identity 警告'
   prepareEncryptedFileImport();
   const calls = [];
   const wallet = {
-    async importAccountsFile(_file, _password, options = {}) {
+    async importAccountsFile(_file, password, options = {}) {
+      assert.equal(password, 'Local-Pass-456');
+      assert.equal(options.backupPassword, 'Backup-Pass-123');
       calls.push(options);
       if (calls.length === 1) {
         const error = new Error('备份中的 Wallet Identity 仍由修改前的钱包密码保护');

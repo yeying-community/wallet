@@ -14,12 +14,13 @@ globalThis.chrome = {
 };
 
 const PASSWORD = 'Backup-Pass-123';
+const LOCAL_PASSWORD = 'Device-B-Pass-456';
 const LEGACY_IDENTITY_PASSWORD = 'Identity-Old-456';
 // Hardhat 公开测试向量(公链尽人皆知,无真实资产)
 const TEST_PRIVKEY_0 = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
-const { createHDWallet, deriveSubAccount, deriveTronSubAccount, importTronPrivateKeyWallet } = await import('../js/background/vault.js');
+const { createHDWallet, importHDWallet, deriveSubAccount, deriveTronSubAccount, getWalletMnemonic, getAccountPrivateKey, importTronPrivateKeyWallet } = await import('../js/background/vault.js');
 const { handleExportAccountsFile, handleImportAccountsFile } = await import('../js/background/operations/wallet.js');
-const { saveWallet, saveAccount, getAccountList, clearAllData } = await import('../js/storage/index.js');
+const { saveWallet, saveAccount, getAccountList, getWallets, clearAllData } = await import('../js/storage/index.js');
 const { createWalletIdentity } = await import('../js/common/identity/identity-document.js');
 const { encryptObject, decryptObject } = await import('../js/common/crypto/index.js');
 const {
@@ -61,6 +62,68 @@ test('encrypted account file restores HD accounts and metadata', async () => {
   assert.equal(restored.find(account => account.index === 0)?.username, 'alice');
   assert.equal(restored.find(account => account.index === 0)?.name, 'Primary');
   assert.equal(restored.find(account => account.index === 1)?.name, 'Savings');
+});
+
+test('encrypted account file fills missing HD sub-accounts in an existing wallet and restores its identity', async () => {
+  await clearAllData();
+  const source = await createHDWallet('Source primary', PASSWORD);
+  const sourceSubAccount = await deriveSubAccount(source.wallet, 1, 'Existing sub-account', PASSWORD);
+  const missingSubAccount = await deriveSubAccount(source.wallet, 2, 'Missing sub-account', PASSWORD);
+  await saveWallet({ ...source.wallet, accountCount: 3 });
+  await saveAccount(source.mainAccount);
+  await saveAccount(sourceSubAccount);
+  await saveAccount(missingSubAccount);
+
+  const identity = await createWalletIdentity();
+  const identityId = identity.document.walletIdentityId;
+  await saveEncryptedIdentity(identityId, identity, PASSWORD);
+  const identityCredentials = [{
+    credential: 'header.payload.signature',
+    type: ['VerifiableCredential', 'UsernameCredential']
+  }];
+  await saveIdentityCredentials(identityId, identityCredentials);
+  const exported = await handleExportAccountsFile(PASSWORD);
+  assert.equal(exported.success, true);
+
+  const mnemonic = await getWalletMnemonic(source.wallet, PASSWORD);
+  await clearAllData();
+  const local = await importHDWallet('Local primary', mnemonic, LOCAL_PASSWORD);
+  const localSubAccount = await deriveSubAccount(local.wallet, 1, 'Local sub-account', LOCAL_PASSWORD);
+  await saveWallet({ ...local.wallet, accountCount: 2 });
+  await saveAccount(local.mainAccount);
+  await saveAccount(localSubAccount);
+
+  const imported = await handleImportAccountsFile(exported.file, LOCAL_PASSWORD, { backupPassword: PASSWORD });
+  assert.deepEqual(imported, {
+    success: true,
+    imported: 1,
+    skipped: 2,
+    importedIdentities: 1,
+    skippedIdentities: 0,
+    warnings: []
+  });
+
+  const localWallets = Object.values(await getWallets());
+  assert.equal(localWallets.length, 1, '恢复应复用本地 HD 钱包记录');
+  assert.equal(localWallets[0].id, local.wallet.id);
+  assert.equal(localWallets[0].accountCount, 3);
+
+  const restoredAccounts = await getAccountList();
+  assert.deepEqual(restoredAccounts.map(account => account.index).sort((a, b) => a - b), [0, 1, 2]);
+  assert.ok(restoredAccounts.every(account => account.walletId === local.wallet.id));
+  assert.equal(restoredAccounts.find(account => account.index === 2)?.address, missingSubAccount.address);
+  assert.equal(restoredAccounts.find(account => account.index === 1)?.id, localSubAccount.id, '已有子账户应保留');
+
+  const restoredIdentity = await getIdentity(identityId);
+  assert.equal(restoredIdentity.document.id, identity.document.id);
+  assert.deepEqual(restoredIdentity.credentials, identityCredentials);
+  const keyMaterial = await decryptIdentityKeyMaterial(restoredIdentity, LOCAL_PASSWORD);
+  assert.equal(keyMaterial.privateJwk.d, identity.privateJwk.d);
+  assert.equal(keyMaterial.recoveryPrivateJwk.d, identity.recoveryPrivateJwk.d);
+  await assert.rejects(() => decryptIdentityKeyMaterial(restoredIdentity, PASSWORD));
+  const restoredChild = restoredAccounts.find(account => account.index === 2);
+  assert.equal(await getAccountPrivateKey(restoredChild, LOCAL_PASSWORD), await getAccountPrivateKey(missingSubAccount, PASSWORD));
+  await assert.rejects(() => getAccountPrivateKey(restoredChild, PASSWORD));
 });
 
 test('encrypted account file round-trips a non-EVM (Tron) HD sub-account by namespace', async () => {
@@ -303,12 +366,13 @@ test('legacy v2 backup restores Identity with the previous wallet password and r
   const { identity, identityId, file } = await createLegacyIdentityPasswordBackup();
   await clearAllData();
 
-  const requiresLegacyPassword = await handleImportAccountsFile(file, PASSWORD);
+  const requiresLegacyPassword = await handleImportAccountsFile(file, LOCAL_PASSWORD, { backupPassword: PASSWORD });
   assert.equal(requiresLegacyPassword.success, false);
   assert.equal(requiresLegacyPassword.requirePassword, true);
   assert.equal((await getAccountList()).length, 0, '请求旧密码前不得写入钱包账户');
 
-  const imported = await handleImportAccountsFile(file, PASSWORD, {
+  const imported = await handleImportAccountsFile(file, LOCAL_PASSWORD, {
+    backupPassword: PASSWORD,
     identityPassword: LEGACY_IDENTITY_PASSWORD
   });
   assert.equal(imported.success, true);
@@ -318,7 +382,7 @@ test('legacy v2 backup restores Identity with the previous wallet password and r
   assert.deepEqual(imported.warnings, []);
 
   const restored = await getIdentity(identityId);
-  const material = await decryptIdentityKeyMaterial(restored, PASSWORD);
+  const material = await decryptIdentityKeyMaterial(restored, LOCAL_PASSWORD);
   assert.equal(material.privateJwk.d, identity.privateJwk.d);
   await assert.rejects(() => decryptIdentityKeyMaterial(restored, LEGACY_IDENTITY_PASSWORD));
 });

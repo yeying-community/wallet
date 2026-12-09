@@ -148,20 +148,32 @@ test('导入:密码不对、或密文被改动,都拒绝且不写入任何东西
   }
 });
 
-test('往已有钱包里导入:密码必须是当前钱包密码,否则拒绝', async () => {
+test('往已有钱包里导入分别验证文件和本机密码，恢复后所有密钥使用本机密码', async () => {
   reset();
   await buildEverything();
+  const source = await snapshot(P);
   const exp = must(await ops.handleExportAccountsFile(P), '导出');
 
-  // 另一个钱包,密码是 Q
   reset();
-  const Q = 'Other-3333';
-  must(await ops.handleImportHDWallet('另一个钱包', Array(11).fill('zoo').join(' ') + ' wrong', Q), '另一个钱包');
-  const countBefore = Object.keys(store.accounts).length;
-  // 备份文件本身用 P 加密:用 P 能解开,但 P 不是这个钱包的密码 → 导入的账户将无法用 Q 解锁,必须拒绝
-  const r = await ops.handleImportAccountsFile(exp.file, P);
-  assert.equal(r.success, false, '密码与当前钱包不一致时应拒绝');
-  assert.equal(Object.keys(store.accounts).length, countBefore, '不应写入任何账户');
+  const localPassword = 'Other-3333';
+  must(await ops.handleImportHDWallet('另一个钱包', Array(11).fill('zoo').join(' ') + ' wrong', localPassword), '另一个钱包');
+  const existing = await snapshot(localPassword);
+  const before = structuredClone(store);
+  for (const [local, backup, message] of [
+    [WRONG, P, /本机钱包密码/],
+    [localPassword, WRONG, /备份文件密码/]
+  ]) {
+    const result = await ops.handleImportAccountsFile(exp.file, local, { backupPassword: backup });
+    assert.equal(result.success, false);
+    assert.match(result.error, message);
+    assert.deepEqual(store, before);
+  }
+
+  const result = must(await ops.handleImportAccountsFile(exp.file, localPassword, { backupPassword: P }), '导入');
+  assert.equal(result.imported, source.length);
+  const restored = await snapshot(localPassword);
+  assert.deepEqual(restored.filter(a => a.address === existing[0].address), existing);
+  assert.deepEqual(restored.filter(a => a.address !== existing[0].address), source);
 });
 
 test('重复导入同一个备份文件:跳过已有账户,不产生重复', async () => {

@@ -827,6 +827,10 @@
               <input id="importAccountsFile" type="file" accept="application/json,.json" />
             </label>
           </div>
+          <div class="form-group">
+            <label for="importBackupPassword">备份文件密码</label>
+            <input type="password" id="importBackupPassword" autocomplete="off" placeholder="导出时的密码，与本机密码相同可留空" />
+          </div>
         </div>
 
         <div id="custodyImportSection" class="hidden">
@@ -841,7 +845,7 @@
 
         <!-- 密码 -->
         <div class="form-group" id="importWalletPasswordGroup">
-          <label id="importPasswordLabel">密码</label>
+          <label id="importPasswordLabel" for="importWalletPassword">本机钱包密码</label>
           <input
             type="password"
             id="importWalletPassword"

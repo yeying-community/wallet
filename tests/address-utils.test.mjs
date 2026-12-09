@@ -5,7 +5,7 @@
  * 地址校验/规整/比较/展示/ENS&UD 识别。错判断会让用户复制错地址、转账发错链、
  * checksum 误报、ENS 输入被吞。
  *
- * 注：generateAvatar / getAvatarDataUrl 需要 canvas，跳过（DOM 依赖）。
+ * 头像测试记录 canvas 绘制指令。
  * 注：isContractAddress / isEOAAddress 当前实现只是 isValidAddress 的占位
  * （实际需要链上查询），测试只锁定当前行为，不掩盖待办。
  */
@@ -23,6 +23,7 @@ import {
   normalizeAddress,
   addChecksum,
   isSameAddress,
+  generateAvatar,
   isValidEnsName,
   isValidUnstoppableDomain,
   validateAddressOrEns
@@ -32,6 +33,36 @@ import { ethers } from '../lib/ethers-6.16.esm.min.js';
 const HARDHAT_0 = '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266';
 const HARDHAT_0_LOWER = HARDHAT_0.toLowerCase();
 const HARDHAT_0_CHECKSUM = ethers.getAddress(HARDHAT_0); // 当前就是 checksum 形式
+
+test('头像支持知行图公钥和区分大小写的 Base58 地址，保留 EVM 配色', (t) => {
+  const operations = [];
+  const context = {
+    createLinearGradient: () => ({ addColorStop: (offset, color) => {
+      assert.match(color, /^#[0-9a-f]{6}$/i);
+      operations.push(color);
+    } }),
+    fillRect: (...rect) => operations.push(rect),
+  };
+  const previousDocument = globalThis.document;
+  globalThis.document = { createElement: () => ({ getContext: () => context }) };
+  t.after(() => {
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  });
+  function draw(address) {
+    operations.length = 0;
+    generateAvatar(address, 36);
+    return [...operations];
+  }
+  const zhixing = '3a22534f13e7cfbd034670971a8a4c4ba4d7ca43d6d6908761502b612820f98b';
+  const tron = 'TJofbMeXeLUMvd4JYsv7r2iCSwNHDv5ceg';
+  const pattern = draw(zhixing);
+  assert.ok(pattern.length > 3);
+  assert.deepEqual(draw(zhixing), pattern);
+  assert.notDeepEqual(draw(tron), draw(tron.toLowerCase()));
+  assert.deepEqual(draw(HARDHAT_0).slice(0, 2), ['#f39Fd6', '#e51aad']);
+  assert.throws(() => draw('  '), /Invalid address/);
+});
 
 // ==================== isValidAddress ====================
 
