@@ -288,6 +288,7 @@ export async function handleUpdateMpcSettings(updates = {}) {
           sanitized.mpcCoordinatorUcanAudience = deriveUcanAudience(sanitized.mpcCoordinatorEndpoint);
         }
         sanitized.mpcCoordinatorUcanToken = '';
+        sanitized.mpcCoordinatorUcanIssuer = '';
       }
     }
 
@@ -309,6 +310,7 @@ export async function handleUpdateMpcSettings(updates = {}) {
     if ('ucanToken' in updates) {
       if (!endpointChanged) {
         sanitized.mpcCoordinatorUcanToken = normalizeBearerToken(updates.ucanToken || '');
+        sanitized.mpcCoordinatorUcanIssuer = '';
       }
     }
 
@@ -597,27 +599,12 @@ export async function handleMpcAcceptInvite(options = {}) {
         || `did:pkh:${addressDidMethod(currentAccount.namespace)}:${normalizeAddressForFamily(address, currentAccount.namespace) || address}`
     ).trim();
 
-    let joinResult;
-    try {
-      joinResult = await mpcService.joinSession({
-        sessionId,
-        participantId,
-        identity,
-        password: options.password
-      });
-    } catch (error) {
-      if (mpcService.isSessionCancelledError?.(error)) {
-        if (notificationUid) {
-          await mpcService.markInviteRead(notificationUid).catch(() => null);
-        }
-        throw new Error('该 MPC 钱包创建已被发起人取消');
-      }
-      throw error;
-    }
-    await mpcService.startEventStream(sessionId).catch(() => null);
-
+    // 先把本地钱包占位记录落库，再 join / 订阅事件。joinSession 内部会同步
+    // coordinator 快照并可能触发 keygen；如果本地钱包还不存在，就会产生
+    // MPC_WALLET_NOT_FOUND，导致 Keygen 后拒绝进入 Aux-info。
     const walletName = resolveMpcWalletName(payload);
     const existingWallet = await getMpcWallet(walletId);
+    let createdLocalWallet = false;
     if (!existingWallet) {
       const now = getTimestamp();
       await saveMpcWallet({
@@ -635,6 +622,7 @@ export async function handleMpcAcceptInvite(options = {}) {
         createdAt: now,
         updatedAt: now
       });
+      createdLocalWallet = true;
     } else if (String(existingWallet.name || '').trim() !== walletName) {
       await saveMpcWallet({
         ...existingWallet,
@@ -642,6 +630,30 @@ export async function handleMpcAcceptInvite(options = {}) {
         updatedAt: getTimestamp()
       });
     }
+
+    let joinResult;
+    try {
+      joinResult = await mpcService.joinSession({
+        sessionId,
+        participantId,
+        identity,
+        password: options.password,
+        autoStartKeygen: false
+      });
+    } catch (error) {
+      if (createdLocalWallet) {
+        await deleteMpcWallet(walletId).catch(() => null);
+      }
+      if (mpcService.isSessionCancelledError?.(error)) {
+        if (notificationUid) {
+          await mpcService.markInviteRead(notificationUid).catch(() => null);
+        }
+        throw new Error('该 MPC 钱包创建已被发起人取消');
+      }
+      throw error;
+    }
+
+    await mpcService.startEventStream(sessionId).catch(() => null);
     await mpcService.syncWalletFromSession(joinResult.session || sessionId).catch(() => null);
     if (isKeygenStartableSession(joinResult.session)) {
       await mpcService.startKeygenSession({

@@ -41,6 +41,7 @@ const {
   getMpcWallet,
   setMpcAuditLogs,
   saveMpcKeyShare,
+  saveMpcMessage,
   saveMpcSession,
   saveMpcWallet
 } = await import('../js/storage/index.js');
@@ -453,7 +454,7 @@ test('_maybeContinueAuxInfoForWallet stays failed and emits retry-exhausted at M
 });
 
 test('_recoverStaleAuxInfoSessions converges overdue running wallets and retries them', async () => {
-  const staleStartedAt = Date.now() - 30 * 60 * 1000; // 30 min ago
+  const staleStartedAt = Date.now() - 25 * 60 * 60 * 1000; // 25 h ago, beyond the 24 h wait window
   await saveMpcSession({
     id: 'session-stale',
     type: 'keygen',
@@ -740,4 +741,473 @@ test('MpcAuxInfoOffscreenClient onmessageerror rejects pending requests', async 
   const pendingId = liveClient.pending.keys().next().value;
   liveClient.channel.onmessageerror({ data: { id: pendingId } });
   await assert.rejects(pending, /MPC_AUX_INFO_OFFSCREEN_MESSAGE_ERROR/);
+});
+test('_parseAuxInfoGeneration extracts the generation from wire request ids', () => {
+  assert.equal(mpcService._parseAuxInfoGeneration('aux-info:v3:session-a:1:1:4'), 4);
+  assert.equal(mpcService._parseAuxInfoGeneration('aux-info:v2:session-a:1:1'), 0);
+  assert.equal(mpcService._parseAuxInfoGeneration('keygen:v3:session-a:1:1:4'), 0);
+  assert.equal(mpcService._parseAuxInfoGeneration(''), 0);
+});
+
+test('首次收到对端 Aux-info 消息时按对端 generation 启动本地 Aux-info', async () => {
+  await saveMpcSession({
+    id: 'session-remote-start',
+    type: 'keygen',
+    walletId: 'wallet-remote-start',
+    status: 'keygen_completed',
+    threshold: 2,
+    curve: 'secp256k1',
+    participants: [
+      '0x1111111111111111111111111111111111111111',
+      '0x2222222222222222222222222222222222222222'
+    ],
+    keyVersion: 1,
+    shareVersion: 1,
+    createdAt: 1,
+    updatedAt: 1
+  });
+  await saveMpcWallet({
+    id: 'wallet-remote-start',
+    name: 'remote-start',
+    type: 'mpc',
+    status: 'keygen_completed',
+    keygenSessionId: 'session-remote-start',
+    threshold: 2,
+    curve: 'secp256k1',
+    address: '0x3333333333333333333333333333333333333333',
+    publicKey: '03abcdef',
+    participants: [
+      '0x1111111111111111111111111111111111111111',
+      '0x2222222222222222222222222222222222222222'
+    ],
+    createdAt: 1,
+    updatedAt: 1
+  });
+  await saveMpcKeyShare({
+    id: 'wallet-remote-start:0x2222222222222222222222222222222222222222:1',
+    walletId: 'wallet-remote-start',
+    sessionId: 'session-remote-start',
+    participantId: '0x2222222222222222222222222222222222222222',
+    participantIndex: 1,
+    curve: 'secp256k1',
+    share: { shared_public_key: '03abcdef', i: 1 },
+    keyVersion: 1,
+    shareVersion: 1,
+    createdAt: 1,
+    updatedAt: 1
+  });
+
+  const originalStart = mpcService.startWireSession;
+  const originalStartPump = mpcService._startWireSessionPump;
+  let observedRequestId = '';
+  mpcService.startWireSession = async (input) => {
+    observedRequestId = input.requestId;
+    return { protocol: 'aux-info', sessionId: input.sessionId, senderIndex: input.recipientIndex, outgoing: [] };
+  };
+  mpcService._startWireSessionPump = () => ({ started: true });
+
+  try {
+    const result = await mpcService._maybeContinueAuxInfoForWallet({
+      session: await getMpcSession('session-remote-start'),
+      wallet: await getMpcWallet('wallet-remote-start'),
+      participantId: '0x2222222222222222222222222222222222222222',
+      remoteGeneration: 2,
+      remoteSenderIndex: 0
+    });
+
+    assert.ok(result?.started);
+    assert.equal(observedRequestId, 'aux-info:v3:session-remote-start:1:1:2');
+    const session = await getMpcSession('session-remote-start');
+    const wallet = await getMpcWallet('wallet-remote-start');
+    assert.equal(session.auxInfoStatus, 'running');
+    assert.equal(session.auxInfoGeneration, 2);
+    assert.equal(wallet.auxInfoStatus, 'running');
+    assert.equal(wallet.auxInfoGeneration, 2);
+  } finally {
+    mpcService.startWireSession = originalStart;
+    mpcService._startWireSessionPump = originalStartPump;
+  }
+});
+
+test('本地 Aux-info 已失败时采用对端 generation，而不是再次单边递增', async () => {
+  await saveMpcSession({
+    id: 'session-remote-adopt',
+    type: 'keygen',
+    walletId: 'wallet-remote-adopt',
+    status: 'keygen_completed',
+    threshold: 2,
+    curve: 'secp256k1',
+    participants: [
+      '0x1111111111111111111111111111111111111111',
+      '0x2222222222222222222222222222222222222222'
+    ],
+    keyVersion: 1,
+    shareVersion: 1,
+    auxInfoStatus: 'failed',
+    auxInfoGeneration: 1,
+    auxInfoFailedAt: 1,
+    createdAt: 1,
+    updatedAt: 1
+  });
+  await saveMpcWallet({
+    id: 'wallet-remote-adopt',
+    name: 'remote-adopt',
+    type: 'mpc',
+    status: 'keygen_completed',
+    keygenSessionId: 'session-remote-adopt',
+    threshold: 2,
+    curve: 'secp256k1',
+    address: '0x4444444444444444444444444444444444444444',
+    publicKey: '03abcdef',
+    participants: [
+      '0x1111111111111111111111111111111111111111',
+      '0x2222222222222222222222222222222222222222'
+    ],
+    auxInfoStatus: 'failed',
+    auxInfoGeneration: 1,
+    auxInfoFailedAt: 1,
+    signingStatus: 'unavailable',
+    signingUnavailableReason: 'MPC_AUX_INFO_IDLE_TIMEOUT',
+    createdAt: 1,
+    updatedAt: 1
+  });
+  await saveMpcKeyShare({
+    id: 'wallet-remote-adopt:0x2222222222222222222222222222222222222222:1',
+    walletId: 'wallet-remote-adopt',
+    sessionId: 'session-remote-adopt',
+    participantId: '0x2222222222222222222222222222222222222222',
+    participantIndex: 1,
+    curve: 'secp256k1',
+    share: { shared_public_key: '03abcdef', i: 1 },
+    keyVersion: 1,
+    shareVersion: 1,
+    auxInfoStatus: 'failed',
+    signingUnavailableReason: 'MPC_AUX_INFO_IDLE_TIMEOUT',
+    createdAt: 1,
+    updatedAt: 1
+  });
+
+  const originalStart = mpcService.startWireSession;
+  const originalStartPump = mpcService._startWireSessionPump;
+  let observedRequestId = '';
+  mpcService.startWireSession = async (input) => {
+    observedRequestId = input.requestId;
+    return { protocol: 'aux-info', sessionId: input.sessionId, senderIndex: input.recipientIndex, outgoing: [] };
+  };
+  mpcService._startWireSessionPump = () => ({ started: true });
+
+  try {
+    const result = await mpcService._maybeContinueAuxInfoForWallet({
+      session: await getMpcSession('session-remote-adopt'),
+      wallet: await getMpcWallet('wallet-remote-adopt'),
+      participantId: '0x2222222222222222222222222222222222222222',
+      remoteGeneration: 2,
+      remoteSenderIndex: 0
+    });
+
+    assert.ok(result?.started);
+    assert.equal(observedRequestId, 'aux-info:v3:session-remote-adopt:1:1:2');
+    const session = await getMpcSession('session-remote-adopt');
+    assert.equal(session.auxInfoGeneration, 2);
+    assert.equal(session.auxInfoStatus, 'running');
+  } finally {
+    mpcService.startWireSession = originalStart;
+    mpcService._startWireSessionPump = originalStartPump;
+  }
+});
+
+test('aux-info stream message triggers local continuation with remote generation and sender index', async () => {
+  await saveMpcSession({
+    id: 'session-stream-aux',
+    type: 'keygen',
+    walletId: 'wallet-stream-aux',
+    status: 'keygen_completed',
+    threshold: 2,
+    curve: 'secp256k1',
+    participants: ['0x1111111111111111111111111111111111111111', '0x2222222222222222222222222222222222222222'],
+    keyVersion: 1,
+    shareVersion: 1,
+    createdAt: 1,
+    updatedAt: 1
+  });
+  await saveMpcWallet({
+    id: 'wallet-stream-aux',
+    name: 'stream-aux',
+    type: 'mpc',
+    status: 'keygen_completed',
+    keygenSessionId: 'session-stream-aux',
+    address: '0x5555555555555555555555555555555555555555',
+    participants: ['0x1111111111111111111111111111111111111111', '0x2222222222222222222222222222222222222222'],
+    createdAt: 1,
+    updatedAt: 1
+  });
+
+  const originalContinue = mpcService._maybeContinueAuxInfoForWallet;
+  let observed = null;
+  mpcService._maybeContinueAuxInfoForWallet = async (input) => {
+    observed = input;
+    return { started: true };
+  };
+  try {
+    await mpcService._tickWireSessionForStreamMessage('session-stream-aux', {
+      id: 'message-aux',
+      sessionId: 'session-stream-aux',
+      type: 'aux-info',
+      sender: '0',
+      envelope: {
+        engine: 'cggmp24',
+        protocol: 'aux-info',
+        sender_index: 0,
+        request_id: 'aux-info:v3:session-stream-aux:1:1:2'
+      }
+    });
+    assert.equal(observed?.remoteGeneration, 2);
+    assert.equal(observed?.remoteSenderIndex, 0);
+    assert.equal(observed?.session?.id, 'session-stream-aux');
+    assert.equal(observed?.wallet?.id, 'wallet-stream-aux');
+  } finally {
+    mpcService._maybeContinueAuxInfoForWallet = originalContinue;
+  }
+});
+
+test('解锁/重试前会从 node 发现对端更新的 Aux-info generation', async () => {
+  await saveMpcMessage({
+    id: 'msg-local-9',
+    sessionId: 'session-remote-discovery',
+    sender: '0',
+    receiver: '',
+    round: 1,
+    type: 'aux-info',
+    seq: 9,
+    envelope: {
+      engine: 'cggmp24',
+      protocol: 'aux-info',
+      sender_index: 0,
+      request_id: 'aux-info:v3:session-remote-discovery:1:1:1'
+    },
+    createdAt: '1'
+  });
+
+  const originalFetch = mpcService._coordinator.fetchMessages;
+  mpcService._coordinator.fetchMessages = async (_sessionId, { after }) => {
+    assert.equal(after, 9);
+    return {
+      messages: [{
+        id: 'msg-remote-10',
+        sessionId: 'session-remote-discovery',
+        sender: '0',
+        receiver: '',
+        round: 1,
+        type: 'aux-info',
+        seq: 10,
+        envelope: {
+          engine: 'cggmp24',
+          protocol: 'aux-info',
+          sender_index: 0,
+          request_id: 'aux-info:v3:session-remote-discovery:1:1:3'
+        },
+        createdAt: '2'
+      }],
+      nextSequence: 10
+    };
+  };
+  try {
+    const context = await mpcService._resolveLatestRemoteAuxInfoContext({
+      session: { id: 'session-remote-discovery' },
+      keyShare: { participantIndex: 1 }
+    });
+    assert.deepEqual(context, { remoteGeneration: 3, remoteSenderIndex: 0 });
+  } finally {
+    mpcService._coordinator.fetchMessages = originalFetch;
+  }
+});
+
+test('unlock 后自动扫描 keygen 已完成但缺 completeKeyShare 的钱包并继续 Aux-info', async () => {
+  await saveMpcSession({
+    id: 'session-unlock-resume',
+    type: 'keygen',
+    walletId: 'wallet-unlock-resume',
+    status: 'keygen_completed',
+    threshold: 2,
+    curve: 'secp256k1',
+    participants: ['0x1111111111111111111111111111111111111111', '0x2222222222222222222222222222222222222222'],
+    keyVersion: 1,
+    shareVersion: 1,
+    createdAt: 1,
+    updatedAt: 1
+  });
+  await saveMpcWallet({
+    id: 'wallet-unlock-resume',
+    name: 'unlock-resume',
+    type: 'mpc',
+    status: 'keygen_completed',
+    keygenSessionId: 'session-unlock-resume',
+    address: '0x6666666666666666666666666666666666666666',
+    participants: ['0x1111111111111111111111111111111111111111', '0x2222222222222222222222222222222222222222'],
+    createdAt: 1,
+    updatedAt: 1
+  });
+  await saveMpcKeyShare({
+    id: 'wallet-unlock-resume:0x2222222222222222222222222222222222222222:1',
+    walletId: 'wallet-unlock-resume',
+    sessionId: 'session-unlock-resume',
+    participantId: '0x2222222222222222222222222222222222222222',
+    participantIndex: 1,
+    share: { secret: 'share' },
+    keyVersion: 1,
+    shareVersion: 1,
+    createdAt: 1,
+    updatedAt: 1
+  });
+
+  const originalContinue = mpcService._maybeContinueAuxInfoForWallet;
+  let observedWalletId = '';
+  mpcService._maybeContinueAuxInfoForWallet = async ({ wallet }) => {
+    observedWalletId = wallet?.id || '';
+    return { started: true };
+  };
+  try {
+    const result = await mpcService._resumePendingAuxInfoWallets('password123');
+    assert.equal(observedWalletId, 'wallet-unlock-resume');
+    assert.equal(result.resumed, 1);
+  } finally {
+    mpcService._maybeContinueAuxInfoForWallet = originalContinue;
+  }
+});
+
+test('unlock 自动恢复不会消耗已失败钱包的重试 generation', async () => {
+  await saveMpcSession({
+    id: 'session-unlock-failed',
+    type: 'keygen',
+    walletId: 'wallet-unlock-failed',
+    status: 'keygen_completed',
+    threshold: 2,
+    curve: 'secp256k1',
+    participants: ['0x1111111111111111111111111111111111111111', '0x2222222222222222222222222222222222222222'],
+    keyVersion: 1,
+    shareVersion: 1,
+    auxInfoStatus: 'failed',
+    auxInfoGeneration: 1,
+    createdAt: 1,
+    updatedAt: 1
+  });
+  await saveMpcWallet({
+    id: 'wallet-unlock-failed',
+    name: 'unlock-failed',
+    type: 'mpc',
+    status: 'keygen_completed',
+    keygenSessionId: 'session-unlock-failed',
+    address: '0x7777777777777777777777777777777777777777',
+    participants: ['0x1111111111111111111111111111111111111111', '0x2222222222222222222222222222222222222222'],
+    auxInfoStatus: 'failed',
+    auxInfoGeneration: 1,
+    signingUnavailableReason: 'MPC_AUX_INFO_IDLE_TIMEOUT',
+    createdAt: 1,
+    updatedAt: 1
+  });
+  await saveMpcKeyShare({
+    id: 'wallet-unlock-failed:0x2222222222222222222222222222222222222222:1',
+    walletId: 'wallet-unlock-failed',
+    sessionId: 'session-unlock-failed',
+    participantId: '0x2222222222222222222222222222222222222222',
+    participantIndex: 1,
+    share: { secret: 'share' },
+    auxInfoStatus: 'failed',
+    auxInfoGeneration: 1,
+    keyVersion: 1,
+    shareVersion: 1,
+    createdAt: 1,
+    updatedAt: 1
+  });
+
+  const originalContinue = mpcService._maybeContinueAuxInfoForWallet;
+  let called = false;
+  mpcService._maybeContinueAuxInfoForWallet = async () => {
+    called = true;
+    return { started: true };
+  };
+  try {
+    const result = await mpcService._resumePendingAuxInfoWallets('password123');
+    assert.equal(called, false);
+    assert.equal(result.resumed, 0);
+    const wallet = await getMpcWallet('wallet-unlock-failed');
+    assert.equal(wallet.auxInfoGeneration, 1);
+  } finally {
+    mpcService._maybeContinueAuxInfoForWallet = originalContinue;
+  }
+});
+
+test('用户手动重试可以在自动重试预算耗尽后开启新的 Aux-info generation', async () => {
+  await saveMpcSession({
+    id: 'session-manual-reset',
+    type: 'keygen',
+    walletId: 'wallet-manual-reset',
+    status: 'keygen_completed',
+    threshold: 2,
+    curve: 'secp256k1',
+    participants: ['0x1111111111111111111111111111111111111111', '0x2222222222222222222222222222222222222222'],
+    keyVersion: 1,
+    shareVersion: 1,
+    auxInfoStatus: 'failed',
+    auxInfoGeneration: 3,
+    auxInfoFailedAt: 1,
+    createdAt: 1,
+    updatedAt: 1
+  });
+  await saveMpcWallet({
+    id: 'wallet-manual-reset',
+    name: 'manual-reset',
+    type: 'mpc',
+    status: 'keygen_completed',
+    keygenSessionId: 'session-manual-reset',
+    address: '0x8888888888888888888888888888888888888888',
+    publicKey: '03abcdef',
+    participants: ['0x1111111111111111111111111111111111111111', '0x2222222222222222222222222222222222222222'],
+    auxInfoStatus: 'failed',
+    auxInfoGeneration: 3,
+    signingStatus: 'unavailable',
+    signingUnavailableReason: 'MPC_AUX_INFO_RETRY_EXHAUSTED',
+    createdAt: 1,
+    updatedAt: 1
+  });
+  await saveMpcKeyShare({
+    id: 'wallet-manual-reset:0x2222222222222222222222222222222222222222:1',
+    walletId: 'wallet-manual-reset',
+    sessionId: 'session-manual-reset',
+    participantId: '0x2222222222222222222222222222222222222222',
+    participantIndex: 1,
+    share: { secret: 'share' },
+    auxInfoStatus: 'failed',
+    auxInfoGeneration: 3,
+    keyVersion: 1,
+    shareVersion: 1,
+    createdAt: 1,
+    updatedAt: 1
+  });
+
+  const originalStart = mpcService.startWireSession;
+  const originalStartPump = mpcService._startWireSessionPump;
+  let observedRequestId = '';
+  mpcService.startWireSession = async (input) => {
+    observedRequestId = input.requestId;
+    return { protocol: 'aux-info', sessionId: input.sessionId, senderIndex: input.recipientIndex, outgoing: [] };
+  };
+  mpcService._startWireSessionPump = () => ({ started: true });
+
+  try {
+    const result = await mpcService._maybeContinueAuxInfoForWallet({
+      session: await getMpcSession('session-manual-reset'),
+      wallet: await getMpcWallet('wallet-manual-reset'),
+      participantId: '0x2222222222222222222222222222222222222222',
+      manualRetry: true
+    });
+    assert.ok(result?.started);
+    assert.equal(observedRequestId, 'aux-info:v3:session-manual-reset:1:1:4');
+    const session = await getMpcSession('session-manual-reset');
+    assert.equal(session.auxInfoGeneration, 4);
+    assert.equal(session.auxInfoStatus, 'running');
+  } finally {
+    mpcService.startWireSession = originalStart;
+    mpcService._startWireSessionPump = originalStartPump;
+  }
 });

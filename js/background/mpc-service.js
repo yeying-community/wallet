@@ -31,6 +31,7 @@ import {
   getMpcSignRequest,
   saveMpcSignRequest,
   getMpcMessage,
+  getMpcMessages,
   saveMpcMessage,
   appendMpcAuditLog,
   getMpcAuditExportConfig,
@@ -85,13 +86,15 @@ const INVALID_MPC_WALLET_NAMES = new Set(['MPC 钱包创建邀请', 'MPC 钱包�
 const MPC_WIRE_PUMP_INTERVAL_MS = 1000;
 const MPC_WIRE_PUMP_MAX_TICKS = 90;
 const MPC_WIRE_PUMP_MAX_IDLE_TICKS = 12;
-const MPC_AUX_INFO_WIRE_PUMP_MAX_TICKS = 900;
-const MPC_AUX_INFO_WIRE_PUMP_MAX_IDLE_TICKS = 180;
-// Aux-info wall-clock deadline. Kept shorter than the offscreen single-request
-// timeout (15 min) so production CGGMP24 aux-info is guaranteed to converge to
-// a terminal `failed` state (with reason `MPC_AUX_INFO_DEADLINE_EXCEEDED`)
-// rather than stall indefinitely under the dev-verification/profile WASM.
-const MPC_AUX_INFO_DEADLINE_MS = 10 * 60 * 1000;
+// Aux-info is a multi-party stage. A participant may legitimately be offline
+// for hours; the local wallet must wait instead of failing after a few minutes.
+// Early-stage policy: keep an Aux-info attempt resumable for 24 hours. The
+// participant roster/expiry can later replace this constant with a
+// session-level wait policy without changing the UI contract.
+const MPC_AUX_INFO_WAIT_TIMEOUT_MS = 24 * 60 * 60 * 1000;
+const MPC_AUX_INFO_WIRE_PUMP_MAX_TICKS = Math.ceil(MPC_AUX_INFO_WAIT_TIMEOUT_MS / 1000);
+const MPC_AUX_INFO_WIRE_PUMP_MAX_IDLE_TICKS = Math.ceil(MPC_AUX_INFO_WAIT_TIMEOUT_MS / 1000);
+const MPC_AUX_INFO_DEADLINE_MS = MPC_AUX_INFO_WAIT_TIMEOUT_MS;
 // Maximum number of generational aux-info retries before giving up with
 // `wire-aux-info-retry-exhausted` audit. Bounds retry storms when the remote
 // aux-info WASM cannot converge.
@@ -204,6 +207,99 @@ class MpcService {
     // MPC has no user-facing enable switch. Prepare its coordinator session
     // as part of wallet unlock so notifications are authorized immediately.
     await this._ensureCoordinatorToken({ password });
+    await this._resumePendingAuxInfoWallets(password).catch((error) => {
+      logMpcDebug('aux-info:unlock-resume-failed', {
+        error: error?.message || String(error || '')
+      });
+    });
+  }
+
+  async _resolveLatestRemoteAuxInfoContext({ session, keyShare } = {}) {
+    const sessionId = String(session?.id || '').trim();
+    if (!sessionId) return { remoteGeneration: 0, remoteSenderIndex: -1 };
+    let localMessages = [];
+    try {
+      const messages = await getMpcMessages();
+      localMessages = Object.values(messages || {}).filter((message) => (
+        String(message?.sessionId || '').trim() === sessionId
+      ));
+    } catch { /* best-effort */ }
+
+    const maxLocalSeq = localMessages.reduce((max, message) => {
+      const seq = Number(message?.seq);
+      return Number.isFinite(seq) ? Math.max(max, seq) : max;
+    }, 0);
+    let remoteMessages = [];
+    try {
+      const response = await this._coordinator.fetchMessages(sessionId, {
+        after: maxLocalSeq,
+        limit: 500
+      });
+      remoteMessages = Array.isArray(response?.messages) ? response.messages : [];
+    } catch { /* the caller will fall back to local generation */ }
+
+    const localParticipantIndex = Number.isInteger(Number(keyShare?.participantIndex))
+      ? Number(keyShare.participantIndex)
+      : -1;
+    const auxMessages = [...localMessages, ...remoteMessages]
+      .filter((message) => {
+        const envelope = message?.envelope && typeof message.envelope === 'object' ? message.envelope : {};
+        return String(envelope.protocol || message?.type || '').trim() === 'aux-info';
+      })
+      .sort((a, b) => Number(b?.seq || 0) - Number(a?.seq || 0));
+    const latest = auxMessages[0];
+    if (!latest) return { remoteGeneration: 0, remoteSenderIndex: -1 };
+
+    const envelope = latest.envelope && typeof latest.envelope === 'object' ? latest.envelope : {};
+    const requestId = String(
+      envelope.request_id
+      || envelope.requestId
+      || latest.requestId
+      || ''
+    ).trim();
+    const remoteGeneration = this._parseAuxInfoGeneration(requestId);
+    const senderIndex = Number(envelope.sender_index ?? latest.sender);
+    const remoteSenderIndex = Number.isInteger(senderIndex) ? senderIndex : -1;
+    if (
+      remoteGeneration <= 0
+      || remoteSenderIndex < 0
+      || (localParticipantIndex >= 0 && remoteSenderIndex === localParticipantIndex)
+    ) {
+      return { remoteGeneration: 0, remoteSenderIndex: -1 };
+    }
+    return { remoteGeneration, remoteSenderIndex };
+  }
+
+  async _resumePendingAuxInfoWallets(password) {
+    const wallets = await getMpcWalletList().catch(() => []);
+    let resumed = 0;
+    for (const wallet of Array.isArray(wallets) ? wallets : []) {
+      const walletId = String(wallet?.id || '').trim();
+      if (!walletId || !String(wallet?.address || '').trim()) continue;
+      if (String(wallet?.status || '').trim() === 'active') continue;
+      const keyShare = await this._findLatestLocalKeyShareForWallet(walletId).catch(() => null);
+      if (!keyShare?.share || keyShare?.completeKeyShare) continue;
+      const sessionId = String(wallet?.keygenSessionId || keyShare?.sessionId || '').trim();
+      const session = sessionId ? await getMpcSession(sessionId).catch(() => null) : null;
+      if (!session) continue;
+      const auxStatus = String(session?.auxInfoStatus || wallet?.auxInfoStatus || '').trim();
+      // Failures are surfaced to the user with an explicit retry action. Do not
+      // burn retry generations on every unlock while the other party is offline.
+      if (auxStatus === 'failed') continue;
+      const remoteContext = await this._resolveLatestRemoteAuxInfoContext({ session, keyShare });
+      const result = await this._maybeContinueAuxInfoForWallet({
+        session,
+        wallet,
+        password,
+        remoteGeneration: remoteContext.remoteGeneration,
+        remoteSenderIndex: remoteContext.remoteSenderIndex
+      }).catch(() => null);
+      if (result) resumed += 1;
+    }
+    if (resumed) {
+      logMpcDebug('aux-info:unlock-resume', { resumed });
+    }
+    return { resumed };
   }
 
   async onLocked() {
@@ -359,7 +455,11 @@ class MpcService {
       throw new Error('MPC_WALLET_NOT_FOUND');
     }
     const reason = String(initial?.reason || '').trim();
-    if (!['MPC_COMPLETE_KEY_SHARE_NOT_FOUND', 'MPC_KEY_SHARE_NOT_FOUND'].includes(reason)) {
+    const startableAuxInfoFailure = reason.startsWith('MPC_AUX_INFO_');
+    if (
+      !['MPC_COMPLETE_KEY_SHARE_NOT_FOUND', 'MPC_KEY_SHARE_NOT_FOUND'].includes(reason)
+      && !startableAuxInfoFailure
+    ) {
       return {
         ...initial,
         action: 'not_startable',
@@ -398,10 +498,18 @@ class MpcService {
       walletParticipantCount: Array.isArray(wallet?.participants) ? wallet.participants.length : 0,
       sessionParticipantCount: Array.isArray(session?.participants) ? session.participants.length : 0
     });
+    const preparationKeyShare = initial?.keyShare || await this._findLatestLocalKeyShareForWallet(wallet.id).catch(() => null);
+    const remoteContext = await this._resolveLatestRemoteAuxInfoContext({
+      session,
+      keyShare: preparationKeyShare
+    });
     const continuation = await this._maybeContinueAuxInfoForWallet({
       session,
       wallet,
-      password: options.password
+      password: options.password,
+      remoteGeneration: remoteContext.remoteGeneration,
+      remoteSenderIndex: remoteContext.remoteSenderIndex,
+      manualRetry: true
     });
     const readiness = await this.reconcileWalletSigningReadiness(wallet.id);
     const failed = Boolean(continuation?.failed);
@@ -855,12 +963,20 @@ class MpcService {
     if (endpoint) {
       this._coordinator.setEndpoint(endpoint);
     }
+    const signingAccount = options.signingAccount || await getCoordinatorSigningAccount();
+    const expectedIssuerAddress = (
+      normalizeAddressForFamily(signingAccount?.address, signingAccount?.namespace)
+      || String(signingAccount?.address || '')
+    ).toLowerCase();
     const result = await ensureTargetUcanToken({
       endpoint,
       tokenSettingKey: 'mpcCoordinatorUcanToken',
       audienceSettingKey: 'mpcCoordinatorUcanAudience',
       resourceSettingKey: 'mpcCoordinatorUcanResource',
       actionSettingKey: 'mpcCoordinatorUcanAction',
+      issuerSettingKey: 'mpcCoordinatorUcanIssuer',
+      expectedIssuerAddress,
+      signingAccount,
       defaultResource: DEFAULT_MPC_UCAN_RESOURCE,
       defaultAction: DEFAULT_MPC_UCAN_ACTION,
       ttlHours: options.ttlHours ?? DEFAULT_MPC_UCAN_TTL_HOURS,
@@ -1039,7 +1155,7 @@ class MpcService {
       id: sessionId,
       participants: [participantId],
       updatedAt: now
-    });
+    }, { autoStartKeygen: options.autoStartKeygen !== false });
     await this._appendAuditLog({
       sessionId,
       level: 'info',
@@ -1538,7 +1654,14 @@ class MpcService {
     }
   }
 
-  async _maybeContinueAuxInfoForWallet({ session, wallet, password } = {}) {
+  async _maybeContinueAuxInfoForWallet({
+    session,
+    wallet,
+    password,
+    remoteGeneration = 0,
+    remoteSenderIndex = -1,
+    manualRetry = false
+  } = {}) {
     const sessionId = String(session?.id || wallet?.keygenSessionId || '').trim();
     const walletId = String(wallet?.id || session?.walletId || '').trim();
     if (!sessionId || !walletId || !this._hasLocalKeygenMaterial(wallet)) {
@@ -1622,7 +1745,41 @@ class MpcService {
         updatedAt: getTimestamp()
       });
     }
+
     const auxStatus = String(session?.auxInfoStatus || wallet?.auxInfoStatus || '').trim();
+    const currentGeneration = normalizeMpcVersion(
+      session?.auxInfoGeneration,
+      normalizeMpcVersion(wallet?.auxInfoGeneration)
+    );
+    const normalizedRemoteGeneration = Number.isInteger(Number(remoteGeneration)) && Number(remoteGeneration) > 0
+      ? Number(remoteGeneration)
+      : 0;
+    const normalizedRemoteSenderIndex = Number.isInteger(Number(remoteSenderIndex)) && Number(remoteSenderIndex) >= 0
+      ? Number(remoteSenderIndex)
+      : -1;
+    const persistGeneration = async (generation, reason) => {
+      const next = await this._saveAuxInfoGeneration({
+        session: participantSession,
+        wallet,
+        keyShare,
+        generation
+      });
+      participantSession.auxInfoGeneration = next;
+      if (wallet) wallet.auxInfoGeneration = next;
+      if (keyShare) keyShare.auxInfoGeneration = next;
+      logMpcDebug('aux-info:generation-selected', {
+        sessionId,
+        walletId,
+        previousGeneration: currentGeneration,
+        nextGeneration: next,
+        remoteGeneration: normalizedRemoteGeneration,
+        remoteSenderIndex: normalizedRemoteSenderIndex,
+        participantIndex,
+        reason
+      });
+      return next;
+    };
+
     if (auxStatus === 'running') {
       const requestId = this._buildAuxInfoRequestId({ session: participantSession, wallet });
       const cursorKey = this._buildWireSessionKey({ sessionId, recipientIndex: participantIndex, protocol: 'aux-info' });
@@ -1633,7 +1790,70 @@ class MpcService {
         requestId
       });
       const canResume = this._wireSessionPumps.has(cursorKey) && this._wireSessionAdapters.has(cursorKey);
-      if (canResume) {
+
+      // A peer message with a different generation means one side restarted.
+      // If both sides are live, the lower participant index owns the epoch;
+      // the higher index adopts the peer's generation. If this side has no
+      // live pump, it can adopt the peer attempt regardless of index because
+      // it has nothing to lose.
+      if (normalizedRemoteGeneration > 0 && normalizedRemoteGeneration !== currentGeneration) {
+        const lowerPeerIsAuthority = normalizedRemoteSenderIndex >= 0 && participantIndex > normalizedRemoteSenderIndex;
+        if (!lowerPeerIsAuthority && canResume) {
+          return { resumed: true };
+        }
+        await this._resetWireRuntimeState({
+          sessionId,
+          protocol: 'aux-info',
+          recipientIndex: participantIndex,
+          requestId
+        });
+        const targetGeneration = lowerPeerIsAuthority
+          ? normalizedRemoteGeneration
+          : currentGeneration;
+        await persistGeneration(targetGeneration, lowerPeerIsAuthority ? 'adopt-remote-generation' : 'restart-local-authority');
+        participantSession.auxInfoStatus = '';
+        participantSession.auxInfoStartedAt = undefined;
+        participantSession.auxInfoFailedAt = undefined;
+        if (wallet) {
+          wallet.auxInfoStatus = '';
+          wallet.auxInfoStartedAt = undefined;
+          wallet.auxInfoFailedAt = undefined;
+        }
+      } else if (normalizedRemoteGeneration > 0 && normalizedRemoteGeneration === currentGeneration) {
+        if (canResume) {
+          logMpcDebug('aux-info:resume-pump', {
+            sessionId,
+            walletId,
+            participantId,
+            participantIndex,
+            auxStatus,
+            participantsCount: participants.length
+          });
+          this._startWireSessionPump({
+            sessionId,
+            walletId,
+            protocol: 'aux-info',
+            participantId,
+            recipientIndex: participantIndex,
+            password
+          });
+          return { resumed: true };
+        }
+        await this._resetWireRuntimeState({
+          sessionId,
+          protocol: 'aux-info',
+          recipientIndex: participantIndex,
+          requestId
+        });
+        participantSession.auxInfoStatus = '';
+        participantSession.auxInfoStartedAt = undefined;
+        participantSession.auxInfoFailedAt = undefined;
+        if (wallet) {
+          wallet.auxInfoStatus = '';
+          wallet.auxInfoStartedAt = undefined;
+          wallet.auxInfoFailedAt = undefined;
+        }
+      } else if (canResume) {
         logMpcDebug('aux-info:resume-pump', {
           sessionId,
           walletId,
@@ -1651,53 +1871,47 @@ class MpcService {
           password
         });
         return { resumed: true };
+      } else {
+        logMpcDebug('aux-info:restart-stale-running', {
+          sessionId,
+          walletId,
+          participantId,
+          participantIndex,
+          requestId,
+          auxStatus,
+          participantsCount: participants.length,
+          hasWireState: Boolean(wireState?.snapshot),
+          wireStatePersistable: wireState?.snapshot?.persistable
+        });
+        const bumpedGeneration = await this._bumpAuxInfoGeneration({
+          session,
+          wallet,
+          participantSession,
+          keyShare,
+          reason: 'aux-info:restart-stale-running'
+        });
+        participantSession.auxInfoGeneration = bumpedGeneration;
+        participantSession.auxInfoStartedAt = undefined;
+        participantSession.auxInfoFailedAt = undefined;
+        if (wallet) {
+          wallet.auxInfoGeneration = bumpedGeneration;
+          wallet.auxInfoStartedAt = undefined;
+          wallet.auxInfoFailedAt = undefined;
+        }
+        await this._resetWireRuntimeState({
+          sessionId,
+          protocol: 'aux-info',
+          recipientIndex: participantIndex,
+          requestId
+        });
+        participantSession.auxInfoStatus = '';
+        if (wallet) wallet.auxInfoStatus = '';
       }
-      logMpcDebug('aux-info:restart-stale-running', {
-        sessionId,
-        walletId,
-        participantId,
-        participantIndex,
-        requestId,
-        auxStatus,
-        participantsCount: participants.length,
-        hasWireState: Boolean(wireState?.snapshot),
-        wireStatePersistable: wireState?.snapshot?.persistable
-      });
-      // Bump generation before restarting so the new attempt's requestId is
-      // disjoint from the previous WASM session's requestId; any orphan
-      // in-flight messages on the wire will fail to decode against the new id.
-      const bumpedGeneration = await this._bumpAuxInfoGeneration({
-        session,
-        wallet,
-        participantSession,
-        keyShare,
-        reason: 'aux-info:restart-stale-running'
-      });
-      // Carry the freshly bumped generation into the in-memory objects handed to
-      // `_startAuxInfoAfterWireKeygen`; otherwise the stale `participantSession`
-      // (built above from the pre-bump session) would re-persist the old
-      // generation and defeat the requestId fencing we just established.
-      participantSession.auxInfoGeneration = bumpedGeneration;
-      participantSession.auxInfoStartedAt = undefined;
-      participantSession.auxInfoFailedAt = undefined;
-      if (wallet) {
-        wallet.auxInfoGeneration = bumpedGeneration;
-        wallet.auxInfoStartedAt = undefined;
-        wallet.auxInfoFailedAt = undefined;
-      }
-      await this._resetWireRuntimeState({
-        sessionId,
-        protocol: 'aux-info',
-        recipientIndex: participantIndex,
-        requestId
-      });
     }
+
     if (auxStatus === 'failed') {
-      const currentGeneration = normalizeMpcVersion(
-        session?.auxInfoGeneration,
-        normalizeMpcVersion(wallet?.auxInfoGeneration)
-      );
-      if (currentGeneration >= MPC_AUX_INFO_MAX_GENERATIONS) {
+      const automaticRetryBudgetExhausted = currentGeneration >= MPC_AUX_INFO_MAX_GENERATIONS;
+      if (!manualRetry && normalizedRemoteGeneration <= 0 && automaticRetryBudgetExhausted) {
         await this._appendAuditLog({
           sessionId,
           walletId,
@@ -1714,7 +1928,14 @@ class MpcService {
         });
         return { exhausted: true, generation: currentGeneration };
       }
-      const nextGeneration = currentGeneration + 1;
+      // A user-initiated retry is allowed to open a fresh generation even after
+      // the automatic retry budget is exhausted. The peer will adopt this new
+      // generation when it sees the next Aux-info message.
+      const nextGeneration = manualRetry && automaticRetryBudgetExhausted
+        ? currentGeneration + 1
+        : (normalizedRemoteGeneration > 0
+          ? normalizedRemoteGeneration
+          : currentGeneration + 1);
       const now = getTimestamp();
       const nextSession = {
         ...participantSession,
@@ -1742,11 +1963,12 @@ class MpcService {
       await saveMpcSession(nextSession);
       await saveMpcWallet(nextWallet);
       if (nextKeyShare) await saveMpcKeyShare(nextKeyShare);
-      logMpcDebug('aux-info:continue-bumped-generation', {
+      logMpcDebug('aux-info:continue-restarted', {
         sessionId,
         walletId,
         previousGeneration: currentGeneration,
         nextGeneration,
+        remoteGeneration: normalizedRemoteGeneration,
         auxStatus
       });
       return await this._startAuxInfoAfterWireKeygen({
@@ -1757,9 +1979,15 @@ class MpcService {
         password
       });
     }
+
+    if (normalizedRemoteGeneration > 0) {
+      await persistGeneration(normalizedRemoteGeneration, 'initial-start-with-remote-generation');
+    }
+    participantSession.auxInfoStatus = '';
+    if (wallet) wallet.auxInfoStatus = '';
     return await this._startAuxInfoAfterWireKeygen({
-      session: auxStatus === 'running' ? { ...participantSession, auxInfoStatus: '' } : participantSession,
-      wallet: auxStatus === 'running' ? { ...wallet, auxInfoStatus: '' } : wallet,
+      session: participantSession,
+      wallet,
       participantId,
       participantIndex,
       password
@@ -2389,6 +2617,40 @@ class MpcService {
       normalizeMpcVersion(wallet?.auxInfoGeneration)
     );
     return `aux-info:v3:${sessionId}:${Number.isFinite(keyVersion) ? keyVersion : 1}:${Number.isFinite(shareVersion) ? shareVersion : 1}:${generation}`;
+  }
+
+  _parseAuxInfoGeneration(requestId) {
+    const parts = String(requestId || '').trim().split(':');
+    if (parts[0] !== 'aux-info' || parts[1] !== 'v3' || parts.length < 6) return 0;
+    const generation = Number(parts[parts.length - 1]);
+    return Number.isInteger(generation) && generation > 0 ? generation : 0;
+  }
+
+  async _saveAuxInfoGeneration({ session, wallet, keyShare, generation } = {}) {
+    const next = normalizeMpcVersion(generation);
+    const now = getTimestamp();
+    if (session) {
+      await saveMpcSession({
+        ...session,
+        auxInfoGeneration: next,
+        updatedAt: now
+      });
+    }
+    if (wallet) {
+      await saveMpcWallet({
+        ...wallet,
+        auxInfoGeneration: next,
+        updatedAt: now
+      });
+    }
+    if (keyShare) {
+      await saveMpcKeyShare({
+        ...keyShare,
+        auxInfoGeneration: next,
+        updatedAt: now
+      });
+    }
+    return next;
   }
 
   async _resetWireRuntimeState({ sessionId, recipientIndex, protocol = '', requestId = '' } = {}) {
@@ -4381,11 +4643,6 @@ class MpcService {
       return null;
     }
     const protocol = String(envelope.protocol || message?.type || '').trim();
-    // Aux-info's pump begins after the offscreen worker has generated its primes.
-    // An early peer event must stay in the log until that local session is ready.
-    if (!['keygen', 'sign'].includes(protocol)) {
-      return null;
-    }
     const requestId = String(
       envelope?.request_id
       || envelope?.payload?.requestId
@@ -4396,6 +4653,46 @@ class MpcService {
       || ''
     ).trim();
     const session = await getMpcSession(sessionId);
+
+    if (protocol === 'aux-info') {
+      const walletId = String(session?.walletId || '').trim();
+      const wallet = walletId ? await getMpcWallet(walletId) : null;
+      if (!session || !wallet) return null;
+      const remoteGeneration = this._parseAuxInfoGeneration(requestId);
+      const senderIndexValue = Number(envelope?.sender_index ?? message?.sender);
+      const remoteSenderIndex = Number.isInteger(senderIndexValue) ? senderIndexValue : -1;
+      const continuation = await this._maybeContinueAuxInfoForWallet({
+        session,
+        wallet,
+        remoteGeneration,
+        remoteSenderIndex
+      }).catch((error) => {
+        void this._appendAuditLog({
+          sessionId,
+          level: 'warn',
+          action: 'wire-aux-info-remote-trigger-failed',
+          message: error?.message || 'MPC aux-info remote trigger failed',
+          metadata: { requestId, remoteGeneration, remoteSenderIndex }
+        });
+        return null;
+      });
+      if (continuation && !continuation.resumed) {
+        await this._appendAuditLog({
+          sessionId,
+          level: 'info',
+          action: 'wire-aux-info-remote-triggered',
+          message: '收到对端 Aux-info 消息，已自动继续签名材料准备',
+          metadata: { requestId, remoteGeneration, remoteSenderIndex }
+        }).catch(() => null);
+      }
+      return continuation;
+    }
+
+    // Keygen/sign messages can be ticked directly. Aux-info is handled above
+    // because it must first start or resume the local protocol session.
+    if (!['keygen', 'sign'].includes(protocol)) {
+      return null;
+    }
     if (protocol === 'keygen' && session) {
       const hasLocalState = await this._hasWireSessionAdapterForLocalParticipant(session, protocol);
       if (!hasLocalState) {

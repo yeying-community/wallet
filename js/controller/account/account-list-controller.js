@@ -1,6 +1,7 @@
 import { showPage, showError, showSuccess, setPageOrigin, showWaiting, hideWaiting, copyAddressToClipboard, createCopyToastHandler } from '../../common/ui/index.js';
 import { shortenAddress, generateAvatar } from '../../common/chain/index.js';
 import { escapeHtml } from '../../common/ui/html-ui.js';
+import { formatLocaleDateTime } from '../../common/utils/time-utils.js';
 import { t } from '../../common/i18n/index.js';
 import { clearImportWalletForm } from '../wallet/import-wallet-controller.js';
 
@@ -66,6 +67,9 @@ export class AccountListController {
     this.activeMpcWalletId = '';
     this.activeMpcInviteId = '';
     this.pendingMpcInvites = [];
+    this.mpcInviteLoadError = '';
+    this.mpcSignRequests = [];
+    this.activeMpcSignRequestId = '';
   }
 
   bindEvents() {
@@ -114,6 +118,12 @@ export class AccountListController {
 
     document.getElementById('refreshMpcWalletDetailBtn')?.addEventListener('click', () => {
       void this.refreshMpcWalletDetail({ localOnly: false });
+    });
+    document.getElementById('mpcWalletSignRequestsBtn')?.addEventListener('click', () => {
+      void this.openMpcWalletSignRequestsPage();
+    });
+    document.getElementById('refreshMpcWalletSignRequestsBtn')?.addEventListener('click', () => {
+      void this.loadMpcWalletSignRequests({ showToast: true });
     });
     document.getElementById('mpcWalletDetailCopyAddressBtn')?.addEventListener('click', (event) => {
       event.preventDefault();
@@ -262,15 +272,21 @@ export class AccountListController {
   async loadPendingMpcInvites() {
     if (typeof this.wallet.listMpcInvites !== 'function') {
       this.pendingMpcInvites = [];
+      this.mpcInviteLoadError = '';
       return [];
     }
     try {
       const result = await this.wallet.listMpcInvites({ unreadOnly: true, pageSize: 20 });
       if (!result?.success) throw new Error(result?.error || '加载 MPC 邀请失败');
       this.pendingMpcInvites = Array.isArray(result.items) ? result.items : [];
+      this.mpcInviteLoadError = '';
     } catch (error) {
       console.error('[AccountListController] 加载 MPC 邀请失败:', error);
       this.pendingMpcInvites = [];
+      const message = String(error?.message || '').trim();
+      this.mpcInviteLoadError = /root issuer mismatch|ucan|401|unauthorized/i.test(message)
+        ? 'MPC 授权已失效，请重新解锁钱包后再试'
+        : 'MPC 邀请加载失败，请检查协调器服务和授权设置';
     }
     return this.pendingMpcInvites;
   }
@@ -349,8 +365,10 @@ export class AccountListController {
       }
     }
 
+    const inviteErrorHtml = this.renderMpcInviteLoadError();
     if (normalizedWallets.length === 0 && invites.length === 0) {
       container.innerHTML = `
+      ${inviteErrorHtml}
       <div class="empty-wallet-state">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M20 7h-3a2 2 0 0 1-2-2V2"></path>
@@ -360,6 +378,7 @@ export class AccountListController {
         <p style="font-size: 12px; margin-top: 8px;">使用顶部按钮创建或导入钱包</p>
       </div>
     `;
+      this.bindMpcInviteRetry();
       return;
     }
 
@@ -393,9 +412,18 @@ export class AccountListController {
             <div class="account-avatar mpc-wallet-avatar" ${mpcAddress ? `data-address="${escapeHtml(mpcAddress)}"` : ''}>MPC</div>
             <div class="account-details">
               <div class="account-name">${escapeHtml(walletName)}</div>
-              <div class="account-address">${mpcAddress ? escapeHtml(shortenAddress(mpcAddress)) : escapeHtml(mpcStatus)}</div>
+              <div class="account-address" title="${escapeHtml(mpcAddress)}">${mpcAddress ? escapeHtml(shortenAddress(mpcAddress)) : escapeHtml(mpcStatus)}</div>
             </div>
             <div class="account-actions">
+              ${mpcAddress ? `
+              <button
+                class="account-action-btn mpc-wallet-copy-address-btn"
+                data-address="${escapeHtml(mpcAddress)}"
+                title="复制地址"
+                aria-label="复制 MPC 钱包地址"
+                type="button"
+              >⧉</button>
+              ` : ''}
               <button
                 class="account-action-btn danger mpc-wallet-delete-btn"
                 data-wallet-id="${escapeHtml(wallet.id)}"
@@ -438,7 +466,7 @@ export class AccountListController {
         </div>
         <div class="wallet-info">
           <div class="wallet-name">
-            ${isMpc ? 'MPC 钱包' : escapeHtml(walletName)}
+            ${escapeHtml(walletName)}
           </div>
           ${isMpc ? `<div class="wallet-meta">门限 ${mpcThreshold || '-'} / ${mpcParticipantCount || '-'} · ${escapeHtml(mpcStatus)}</div>` : ''}
         </div>
@@ -488,15 +516,16 @@ export class AccountListController {
             ${isMpc ? `
             <button
               type="button"
-              class="wallet-header-btn mpc-wallet-detail-btn"
+              class="wallet-header-btn mpc-wallet-sign-requests-btn"
               data-wallet-id="${escapeHtml(wallet.id)}"
-              title="查看 MPC 钱包详情"
-              aria-label="查看 MPC 钱包详情"
+              title="MPC 请求"
+              aria-label="MPC 请求"
             >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                <circle cx="12" cy="12" r="10"></circle>
-                <path d="M12 16v-4"></path>
-                <path d="M12 8h.01"></path>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="8" y="2" width="8" height="4" rx="1"></rect>
+                <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path>
+                <path d="M9 12h6"></path>
+                <path d="M9 16h6"></path>
               </svg>
             </button>
             ` : ''}
@@ -514,10 +543,35 @@ export class AccountListController {
     </div>
   `;
     }).join('');
-    container.innerHTML = `${inviteCards}${walletCards}`;
+    container.innerHTML = `${inviteErrorHtml}${inviteCards}${walletCards}`;
 
     this.renderAccountAvatars(container);
     this.bindWalletListEvents(onAccountDetails, onAccountDelete, onAddAccount, onViewMnemonic, onViewPrivateKey, onExportWallet);
+    this.bindMpcInviteRetry();
+  }
+
+  renderMpcInviteLoadError() {
+    if (!this.mpcInviteLoadError) return '';
+    return `
+      <div class="mpc-invite-load-error" role="alert">
+        <div class="mpc-invite-load-error-copy">
+          <strong>MPC 邀请未加载</strong>
+          <span>${escapeHtml(this.mpcInviteLoadError)}</span>
+        </div>
+        <button type="button" class="mpc-invite-retry-btn" data-mpc-invite-retry>重试</button>
+      </div>
+    `;
+  }
+
+  bindMpcInviteRetry() {
+    const container = document.getElementById('walletList');
+    if (!container) return;
+    container.querySelectorAll('.mpc-invite-retry-btn').forEach(button => {
+      button.addEventListener('click', (event) => {
+        event.stopPropagation();
+        void this.loadWalletList();
+      });
+    });
   }
 
   renderPendingMpcInviteCard(invite) {
@@ -588,6 +642,7 @@ export class AccountListController {
   getMpcWalletStatusText(wallet) {
     const status = String(wallet?.status || '').trim();
     const statusLabels = {
+      pending_invite: '待接受邀请',
       keygen_pending: '等待密钥生成',
       keygen_ready: '等待密钥生成',
       keygen_running: '密钥生成中',
@@ -596,8 +651,24 @@ export class AccountListController {
       active: '已完成',
       failed: '密钥生成失败',
     };
+    const auxInfoStatus = String(wallet?.auxInfoStatus || '').trim();
+    const signingReason = String(wallet?.signingUnavailableReason || '').trim();
     if (wallet?.address && String(wallet?.signingStatus || '').trim() === 'available') return '已完成';
-    if (wallet?.address) return statusLabels[status] || '签名准备中';
+    if (
+      wallet?.address
+      && (
+        auxInfoStatus === 'failed'
+        || signingReason.startsWith('MPC_AUX_INFO_')
+        || signingReason === 'MPC_CGGMP24_AUX_INFO_BROWSER_BLOCKING'
+      )
+    ) {
+      return '签名准备失败';
+    }
+    if (wallet?.address) {
+      if (auxInfoStatus === 'running') return '签名准备中（等待对方在线）';
+      if (!auxInfoStatus && String(wallet?.signingStatus || '').trim() !== 'available') return '等待签名准备';
+      return statusLabels[status] || '签名准备中';
+    }
     return statusLabels[status] || '地址生成中';
   }
 
@@ -613,6 +684,11 @@ export class AccountListController {
       MPC_COMPLETE_KEY_SHARE_NOT_FOUND: '准备中',
       MPC_CGGMP24_COMPLETE_KEY_SHARE_NOT_FOUND: '准备中',
       MPC_CGGMP24_AUX_INFO_BROWSER_BLOCKING: '准备失败',
+      MPC_AUX_INFO_IDLE_TIMEOUT: '准备超时',
+      MPC_AUX_INFO_DEADLINE_EXCEEDED: '准备超时',
+      MPC_AUX_INFO_PUMP_BUDGET_EXCEEDED: '准备超时',
+      MPC_AUX_INFO_START_FAILED: '准备失败',
+      MPC_AUX_INFO_RETRY_EXHAUSTED: '准备失败',
       MPC_WALLET_NOT_SIGNABLE: '不可用',
       MPC_SIGNING_READINESS_CHECK_FAILED: '检查失败'
     };
@@ -662,7 +738,18 @@ export class AccountListController {
   }
 
   async openMpcWalletDetail(walletId) {
-    const wallet = this.mpcWalletsById.get(walletId);
+    let wallet = this.mpcWalletsById.get(walletId);
+    if (!wallet && typeof this.wallet.getMpcSessions === 'function') {
+      try {
+        const result = await this.wallet.getMpcSessions(walletId, { localOnly: true });
+        if (result?.wallet?.id) {
+          wallet = result.wallet;
+          this.mpcWalletsById.set(wallet.id, wallet);
+        }
+      } catch (error) {
+        console.warn('[AccountListController] 加载 MPC 钱包详情失败:', error);
+      }
+    }
     if (!wallet) return;
     this.activeMpcWalletId = walletId;
     this.renderMpcWalletDetail(wallet, []);
@@ -735,13 +822,11 @@ export class AccountListController {
       failed: '密钥生成失败',
     };
     setText('mpcWalletDetailName', wallet?.name || 'MPC 钱包');
-    const detailStatus = wallet?.address && String(wallet?.signingStatus || '').trim() === 'available'
-      ? '已完成'
-      : (statusLabels[wallet?.status] || wallet?.status || '等待参与者完成密钥生成');
+    const detailStatus = this.getMpcWalletStatusText(wallet);
     setText('mpcWalletDetailStatus', detailStatus);
     setText('mpcWalletDetailSigningStatus', this.getMpcWalletSigningStatusText(wallet));
     const walletAddress = String(wallet?.address || '').trim();
-    setText('mpcWalletDetailAddress', walletAddress ? shortenAddress(walletAddress) : '尚未生成');
+    setText('mpcWalletDetailAddress', walletAddress || '尚未生成');
     const copyAddressBtn = document.getElementById('mpcWalletDetailCopyAddressBtn');
     if (copyAddressBtn) {
       copyAddressBtn.dataset.address = walletAddress;
@@ -792,6 +877,391 @@ export class AccountListController {
           </div>
         </div>
       `).join('');
+  }
+
+  async openMpcWalletSignRequestsPage() {
+    if (!this.activeMpcWalletId) return;
+    showPage('mpcWalletSignRequestsPage');
+    await this.loadMpcWalletSignRequests();
+  }
+
+  async loadMpcWalletSignRequests(options = {}) {
+    const walletId = String(this.activeMpcWalletId || '').trim();
+    const container = document.getElementById('mpcWalletSignRequestsList');
+    if (!walletId) {
+      this.mpcSignRequests = [];
+      this.renderMpcWalletSignRequestsList();
+      return [];
+    }
+    if (container && !this.mpcSignRequests.length) {
+      container.innerHTML = '<div class="empty-message">正在加载 MPC 请求...</div>';
+    }
+
+    let signError = null;
+    let sessionError = null;
+    const signRequestTask = typeof this.wallet.listMpcSignRequests === 'function'
+      ? this.wallet.listMpcSignRequests({ walletId, pageSize: 50 }).catch((error) => {
+        signError = error;
+        return { success: false, items: [] };
+      })
+      : Promise.resolve({ success: false, items: [], unsupported: true });
+    const sessionTask = typeof this.wallet.getMpcSessions === 'function'
+      ? this.wallet.getMpcSessions(walletId, { localOnly: options?.localOnly !== false }).catch((error) => {
+        sessionError = error;
+        return { success: false, sessions: [] };
+      })
+      : Promise.resolve({ success: true, sessions: [] });
+
+    const [signResult, sessionResult] = await Promise.all([signRequestTask, sessionTask]);
+    const signItems = signResult?.success === false
+      ? []
+      : (Array.isArray(signResult?.items) ? signResult.items : []);
+    const sessions = sessionResult?.success === false
+      ? []
+      : (Array.isArray(sessionResult?.sessions) ? sessionResult.sessions : []);
+
+    if (sessionResult?.wallet?.id) {
+      this.mpcWalletsById.set(sessionResult.wallet.id, sessionResult.wallet);
+      this.activeMpcWallet = sessionResult.wallet;
+    } else if (!this.activeMpcWallet?.id) {
+      this.activeMpcWallet = this.mpcWalletsById.get(walletId) || null;
+    }
+
+    const signSessionIds = new Set(signItems.map(item => String(item?.sessionId || '').trim()).filter(Boolean));
+    const sessionRequests = sessions
+      .filter(session => {
+        const type = String(session?.type || '').trim().toLowerCase();
+        const sessionId = String(session?.id || '').trim();
+        return !(type === 'sign' && signSessionIds.has(sessionId));
+      })
+      .map(session => this.buildMpcRequestFromSession(session, walletId));
+
+    this.mpcSignRequests = [...signItems, ...sessionRequests];
+    this.renderMpcWalletSignRequestsList();
+
+    if (signError && !sessions.length) {
+      console.error('[AccountListController] 加载 MPC 请求失败:', signError);
+      this.mpcSignRequests = [];
+      this.renderMpcWalletSignRequestsList();
+      if (options?.showToast) showError('MPC 请求刷新失败: ' + (signError?.message || '未知错误'));
+      return [];
+    }
+    if (sessionError) {
+      console.warn('[AccountListController] 加载 MPC 会话记录失败:', sessionError);
+    }
+    if (options?.showToast) showSuccess('MPC 请求已刷新');
+    return this.mpcSignRequests;
+  }
+
+  buildMpcRequestFromSession(session = {}, walletId = '') {
+    const sessionId = String(session?.id || '').trim();
+    return {
+      id: `session:${sessionId}`,
+      requestKind: 'session',
+      sessionId,
+      walletId: String(session?.walletId || walletId || '').trim(),
+      type: String(session?.type || 'keygen').trim().toLowerCase(),
+      name: String(session?.name || '').trim(),
+      status: String(session?.status || 'created').trim().toLowerCase(),
+      round: Number.isFinite(session?.round) ? session.round : 0,
+      threshold: session?.threshold,
+      participants: Array.isArray(session?.participants) ? session.participants : [],
+      createdAt: session?.createdAt || '',
+      updatedAt: session?.updatedAt || '',
+      expiresAt: session?.expiresAt || '',
+      error: String(session?.error || session?.reason || session?.failureReason || '').trim()
+    };
+  }
+
+  formatMpcSignRequestType(request = {}) {
+    const rawType = String(
+      request.payloadType || request.operation || request.action || request.type || ''
+    ).trim().toLowerCase().replace(/[\s-]+/g, '_');
+    const labels = {
+      transaction: '交易签名',
+      typed_data: '结构化数据签名',
+      message: '消息签名',
+      sign: '签名',
+      keygen: '创建 MPC 钱包',
+      create: '创建 MPC 钱包',
+      create_wallet: '创建 MPC 钱包',
+      refresh: '密钥刷新',
+      key_refresh: '密钥刷新',
+      add_participant: '增加参与方',
+      participant_add: '增加参与方',
+      addparticipant: '增加参与方',
+      remove_participant: '移除参与方',
+      participant_remove: '移除参与方',
+      removeparticipant: '移除参与方',
+      verify: '钱包验证',
+      verification: '钱包验证',
+      identity_verify: '钱包验证',
+      recover: '恢复钱包',
+      recovery: '恢复钱包'
+    };
+    return labels[rawType] || (rawType ? rawType.replace(/_/g, ' ') : 'MPC 请求');
+  }
+
+  formatMpcSignRequestStatus(request = {}) {
+    const status = String(request.status || '').trim().toLowerCase();
+    const labels = {
+      created: '等待参与方加入',
+      ready: '等待开始',
+      pending: '等待参与方',
+      pending_invite: '待接受邀请',
+      approved: '已批准',
+      rounds: '签名进行中',
+      running: '进行中',
+      active: '进行中',
+      keygen_pending: '等待参与方加入',
+      keygen_ready: '等待密钥生成',
+      keygen_running: '密钥生成中',
+      keygen_completed: '密钥已生成',
+      keygen_interrupted: '已中断',
+      completed: '已完成',
+      cancelled: '已取消',
+      interrupted: '已中断',
+      failed: '失败',
+      rejected: '已拒绝',
+      expired: '已过期'
+    };
+    return labels[status] || status || '未知';
+  }
+
+  parseMpcSignRequestApprovals(request = {}) {
+    const raw = request?.approvals;
+    if (Array.isArray(raw)) return raw.map(item => String(item || '').trim()).filter(Boolean);
+    if (typeof raw === 'string') {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed.map(item => String(item || '').trim()).filter(Boolean);
+      } catch { /* legacy plain string is not a list */ }
+    }
+    return [];
+  }
+
+  formatMpcSignRequestTime(value) {
+    const timestamp = Number(value);
+    return Number.isFinite(timestamp) && timestamp > 0 ? formatLocaleDateTime(timestamp) : '-';
+  }
+
+  getMpcRequestParticipants(request = {}) {
+    const wallet = this.mpcWalletsById.get(request?.walletId || this.activeMpcWalletId)
+      || this.activeMpcWallet
+      || {};
+    const source = Array.isArray(request?.participants) && request.participants.length
+      ? request.participants
+      : (Array.isArray(wallet?.participants) ? wallet.participants : []);
+    return source.map(item => String(item || '').trim()).filter(Boolean);
+  }
+
+  buildMpcRequestNarrative(request = {}) {
+    const status = String(request.status || '').trim().toLowerCase();
+    const reason = String(request.error || request.reason || '').trim();
+    const round = Number(request.round);
+    const approvals = this.parseMpcSignRequestApprovals(request);
+    const participants = this.getMpcRequestParticipants(request);
+    const wallet = this.mpcWalletsById.get(request?.walletId || this.activeMpcWalletId)
+      || this.activeMpcWallet
+      || {};
+    const threshold = Number(request.threshold ?? wallet.threshold);
+
+    if (['failed', 'rejected', 'expired', 'cancelled', 'interrupted', 'keygen_interrupted'].includes(status)) {
+      const base = `${this.formatMpcSignRequestStatus(request)}${reason ? `：${reason}` : ''}`;
+      return `${base}。可稍后重试，已有的本地密钥材料不会被自动删除。`;
+    }
+    if (['completed', 'keygen_completed'].includes(status)) {
+      return '请求已完成。';
+    }
+    if (status === 'rounds') {
+      if (Number.isFinite(round) && round > 0) {
+        return `多方签名正在进行，当前第 ${round} 轮。参与方上线后会继续推进。`;
+      }
+      return '多方签名正在进行。参与方上线后会继续推进。';
+    }
+    if (status === 'keygen_running' || status === 'running') {
+      if (Number.isFinite(round) && round > 0) {
+        return `${this.formatMpcSignRequestType(request)}正在进行，当前第 ${round} 轮。参与方上线后会继续推进。`;
+      }
+      return `${this.formatMpcSignRequestType(request)}正在进行。参与方上线后会继续推进。`;
+    }
+    if (status === 'approved') {
+      return '参与方已批准，正在进入签名轮次。';
+    }
+    if (status === 'pending') {
+      const approved = new Set(approvals.map(item => item.toLowerCase()));
+      const missing = participants.filter(item => !approved.has(item.toLowerCase()));
+      const required = Number.isFinite(threshold) && threshold > 0 ? threshold : participants.length;
+      if (participants.length) {
+        const progress = Number.isFinite(required) && required > 0
+          ? `已收到 ${approvals.length} / ${required} 个参与方批准`
+          : `已收到 ${approvals.length} 个参与方批准`;
+        const waiting = missing.length
+          ? `，等待 ${missing.map(item => this.shortenText(item, 8, 6)).join('、')}`
+          : '，等待进入签名轮次';
+        return `${progress}${waiting}。参与方稍后上线也可以继续。`;
+      }
+      return '等待其他参与方处理。参与方稍后上线也可以继续。';
+    }
+    if (['created', 'ready', 'keygen_pending', 'keygen_ready', 'pending_invite'].includes(status)) {
+      return '等待其他参与方加入。参与方稍后上线也可以继续。';
+    }
+    return reason || '请求等待推进。参与方稍后上线也可以继续。';
+  }
+
+  buildMpcRequestTimeline(request = {}) {
+    const status = String(request.status || '').trim().toLowerCase();
+    const kind = String(request.requestKind || '').trim();
+    const approvals = this.parseMpcSignRequestApprovals(request);
+    const round = Number.isFinite(Number(request.round)) ? Number(request.round) : 0;
+    const participants = this.getMpcRequestParticipants(request);
+    const items = [];
+    items.push({
+      title: '请求已创建',
+      detail: request?.initiator
+        ? `发起方 ${this.shortenText(request.initiator, 8, 6)}`
+        : (kind === 'session' ? '本地发起了该操作' : '等待其他参与方确认'),
+      time: this.formatMpcSignRequestTime(request?.createdAt),
+      state: 'done'
+    });
+
+    if (kind === 'session') {
+      if (participants.length) {
+        items.push({
+          title: '参与方已登记',
+          detail: participants.map(item => this.shortenText(item, 8, 6)).join('、'),
+          time: this.formatMpcSignRequestTime(request?.updatedAt || request?.createdAt),
+          state: 'done'
+        });
+      }
+      if (round > 0) {
+        items.push({
+          title: `已推进到第 ${round} 轮`,
+          detail: '参与方上线后可继续推进后续轮次。',
+          time: this.formatMpcSignRequestTime(request?.updatedAt),
+          state: ['completed', 'keygen_completed', 'failed', 'cancelled', 'interrupted', 'keygen_interrupted'].includes(status) ? 'done' : 'active'
+        });
+      }
+    } else {
+      if (approvals.length) {
+        items.push({
+          title: `已收集 ${approvals.length} 个参与方批准`,
+          detail: approvals.map(item => this.shortenText(item, 8, 6)).join('、'),
+          time: this.formatMpcSignRequestTime(request?.updatedAt || request?.createdAt),
+          state: 'done'
+        });
+      }
+      if (round > 0) {
+        items.push({
+          title: `已进入第 ${round} 轮签名`,
+          detail: '等待各参与方完成当前轮次。',
+          time: this.formatMpcSignRequestTime(request?.updatedAt),
+          state: status === 'rounds' ? 'active' : 'done'
+        });
+      }
+    }
+
+    if (['failed', 'rejected', 'expired', 'cancelled', 'interrupted', 'keygen_interrupted'].includes(status)) {
+      items.push({
+        title: this.formatMpcSignRequestStatus(request),
+        detail: String(request?.error || request?.reason || '请求未完成').trim(),
+        time: this.formatMpcSignRequestTime(request?.completedAt || request?.updatedAt),
+        state: 'danger'
+      });
+    } else if (['completed', 'keygen_completed'].includes(status)) {
+      items.push({
+        title: '请求已完成',
+        detail: kind === 'session' ? 'MPC 协议已结束。' : '签名结果已生成。',
+        time: this.formatMpcSignRequestTime(request?.completedAt || request?.updatedAt),
+        state: 'done'
+      });
+    } else {
+      items.push({
+        title: '等待参与方处理',
+        detail: this.buildMpcRequestNarrative(request),
+        time: '',
+        state: 'active'
+      });
+    }
+    return items;
+  }
+
+  renderMpcWalletSignRequestsList() {
+    const container = document.getElementById('mpcWalletSignRequestsList');
+    if (!container) return;
+    const requests = Array.isArray(this.mpcSignRequests) ? [...this.mpcSignRequests] : [];
+    if (!requests.length) {
+      container.innerHTML = '<div class="empty-message">暂无 MPC 请求</div>';
+      return;
+    }
+    requests.sort((a, b) => Number(b?.updatedAt || b?.createdAt || 0) - Number(a?.updatedAt || a?.createdAt || 0));
+    container.innerHTML = requests.map((request) => {
+      const status = String(request?.status || '').trim().toLowerCase();
+      const statusClass = ['completed', 'active', 'keygen_completed'].includes(status)
+        ? 'success'
+        : (['failed', 'rejected', 'expired', 'cancelled', 'interrupted', 'keygen_interrupted'].includes(status) ? 'danger' : 'warning');
+      const createdAt = this.formatMpcSignRequestTime(request?.createdAt);
+      const hash = String(request?.payloadHash || '').trim();
+      return `
+        <button type="button" class="mpc-sign-request-item" data-mpc-sign-request-id="${escapeHtml(request?.id || '')}">
+          <div class="mpc-sign-request-main">
+            <div class="mpc-sign-request-title">${escapeHtml(this.formatMpcSignRequestType(request))}</div>
+            <div class="mpc-sign-request-meta">
+              <span>${escapeHtml(createdAt)}</span>
+              ${hash ? `<span class="mono">${escapeHtml(this.shortenText(hash, 10, 8))}</span>` : ''}
+              ${request?.sessionId ? `<span class="mono">${escapeHtml(this.shortenText(request.sessionId, 8, 6))}</span>` : ''}
+            </div>
+            <div class="mpc-sign-request-hint">${escapeHtml(this.buildMpcRequestNarrative(request))}</div>
+          </div>
+          <span class="mpc-sign-request-status ${statusClass}">${escapeHtml(this.formatMpcSignRequestStatus(request))}</span>
+        </button>
+      `;
+    }).join('');
+    container.querySelectorAll('.mpc-sign-request-item').forEach(button => {
+      button.addEventListener('click', () => {
+        this.openMpcWalletSignRequestDetail(button.dataset.mpcSignRequestId || '');
+      });
+    });
+  }
+
+  openMpcWalletSignRequestDetail(requestId) {
+    const id = String(requestId || '').trim();
+    const request = this.mpcSignRequests.find(item => String(item?.id || '').trim() === id);
+    if (!request) return;
+    this.activeMpcSignRequestId = id;
+    this.renderMpcWalletSignRequestDetail(request);
+    showPage('mpcWalletSignRequestDetailPage');
+  }
+
+  renderMpcWalletSignRequestDetail(request = {}) {
+    const setText = (id, value) => {
+      const element = document.getElementById(id);
+      if (element) element.textContent = value;
+    };
+    setText('mpcSignRequestType', this.formatMpcSignRequestType(request));
+    setText('mpcSignRequestStatus', this.formatMpcSignRequestStatus(request));
+    setText('mpcSignRequestRound', Number.isFinite(Number(request?.round)) && Number(request.round) > 0 ? `第 ${request.round} 轮` : '-');
+    setText('mpcSignRequestId', request?.id || '-');
+    setText('mpcSignRequestWalletId', request?.walletId || this.activeMpcWalletId || '-');
+    setText('mpcSignRequestSessionId', request?.sessionId || '-');
+    setText('mpcSignRequestPayloadHash', request?.payloadHash || '-');
+    setText('mpcSignRequestChainId', request?.chainId ? String(request.chainId) : '-');
+    setText('mpcSignRequestCreatedAt', this.formatMpcSignRequestTime(request?.createdAt));
+    setText('mpcSignRequestCompletedAt', this.formatMpcSignRequestTime(request?.completedAt || (['completed', 'keygen_completed', 'failed', 'cancelled', 'interrupted'].includes(String(request?.status || '').trim().toLowerCase()) ? request?.updatedAt : '')));
+    setText('mpcSignRequestCurrentState', this.buildMpcRequestNarrative(request));
+
+    const timeline = document.getElementById('mpcSignRequestTimeline');
+    if (!timeline) return;
+    timeline.innerHTML = this.buildMpcRequestTimeline(request).map(item => `
+      <div class="mpc-request-timeline-item ${item.state}">
+        <span class="mpc-request-timeline-dot" aria-hidden="true"></span>
+        <div class="mpc-request-timeline-content">
+          <div class="mpc-request-timeline-title">${escapeHtml(item.title)}</div>
+          <div class="mpc-request-timeline-detail">${escapeHtml(item.detail || '')}</div>
+          ${item.time && item.time !== '-' ? `<div class="mpc-request-timeline-time">${escapeHtml(item.time)}</div>` : ''}
+        </div>
+      </div>
+    `).join('');
   }
 
   async handleMpcWalletAddressCopy() {
@@ -933,6 +1403,10 @@ export class AccountListController {
       } else {
         const reasonMessages = {
           MPC_COMPLETE_KEY_SHARE_NOT_FOUND: '签名准备尚未完成，请保持双方钱包插件打开并解锁',
+          MPC_AUX_INFO_IDLE_TIMEOUT: '签名准备超时，请保持双方钱包插件打开并解锁后重试',
+          MPC_AUX_INFO_DEADLINE_EXCEEDED: '签名准备超时，请保持双方钱包插件打开并解锁后重试',
+          MPC_AUX_INFO_PUMP_BUDGET_EXCEEDED: '签名准备超时，请保持双方钱包插件打开并解锁后重试',
+          MPC_AUX_INFO_RETRY_EXHAUSTED: '签名准备多次超时，请保持双方在线后重试',
           MPC_CGGMP24_AUX_INFO_BROWSER_BLOCKING: '当前 MPC 引擎无法在浏览器内完成签名材料准备'
         };
         const reason = String(result?.diagnosis?.reason || result?.diagnosis?.signingUnavailableReason || '').trim();
@@ -1184,10 +1658,23 @@ export class AccountListController {
       });
     });
 
-    container.querySelectorAll('.mpc-wallet-detail-btn').forEach(btn => {
+    container.querySelectorAll('.mpc-wallet-sign-requests-btn').forEach(btn => {
       btn.addEventListener('click', (event) => {
         event.stopPropagation();
-        void this.openMpcWalletDetail(btn.dataset.walletId);
+        this.activeMpcWalletId = btn.dataset.walletId || '';
+        void this.openMpcWalletSignRequestsPage();
+      });
+    });
+
+    container.querySelectorAll('.mpc-wallet-copy-address-btn').forEach(btn => {
+      btn.addEventListener('click', async (event) => {
+        event.stopPropagation();
+        const address = String(btn.dataset.address || '').trim();
+        if (!address) return;
+        await copyAddressToClipboard(address, createCopyToastHandler({
+          onSuccess: showSuccess,
+          onError: showError
+        }));
       });
     });
 

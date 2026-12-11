@@ -21,9 +21,11 @@ test('账户管理按三行结构展示待 Keygen 的 MPC 钱包', () => {
     assert.match(elements.walletList.innerHTML, /MPC 钱包/); // 中文原文;英文界面由翻译词典显示为 MPC Wallet
     assert.match(elements.walletList.innerHTML, /等待密钥生成/);
     assert.match(elements.walletList.innerHTML, /门限 2 \/ 3 · 等待密钥生成/);
+    assert.doesNotMatch(elements.walletList.innerHTML, /参与方：/);
     assert.match(elements.walletList.innerHTML, /增加参与方/);
     assert.match(elements.walletList.innerHTML, /移除参与方/);
-    assert.match(elements.walletList.innerHTML, /查看 MPC 钱包详情/);
+    assert.match(elements.walletList.innerHTML, /mpc-wallet-sign-requests-btn/);
+    assert.match(elements.walletList.innerHTML, /MPC 请求/);
     assert.doesNotMatch(elements.walletList.innerHTML, />查看详情<\/button>/);
     assert.doesNotMatch(elements.walletList.innerHTML, /暂无账户/);
   } finally {
@@ -74,7 +76,7 @@ test('账户管理把 rounds 的 MPC 钱包展示为密钥生成中', () => {
   }
 });
 
-test('账户管理把 keygen completed 且签名未就绪的 MPC 钱包展示为签名准备中', () => {
+test('账户管理把 keygen completed 且尚未启动 Aux-info 的 MPC 钱包展示为等待签名准备', () => {
   const { document, elements } = createDocument({ walletList: { tagName: 'div' } });
   globalThis.document = document;
   try {
@@ -90,7 +92,7 @@ test('账户管理把 keygen completed 且签名未就绪的 MPC 钱包展示为
       accounts: [],
     }]);
 
-    assert.match(elements.walletList.innerHTML, /门限 2 \/ 2 · 签名准备中/);
+    assert.match(elements.walletList.innerHTML, /门限 2 \/ 2 · 等待签名准备/);
     assert.doesNotMatch(elements.walletList.innerHTML, /签名启用中/);
   } finally {
     delete globalThis.document;
@@ -113,11 +115,8 @@ test('账户管理把 MPC 钱包地址缩短展示', () => {
       accounts: [],
     }]);
 
-    assert.match(elements.walletList.innerHTML, /<div class="account-address">0x084A\.\.\.E630<\/div>/);
-    assert.doesNotMatch(
-      elements.walletList.innerHTML,
-      /<div class="account-address">0x084A6171f6eCf0A4C8fA1C88ce53Cf725a23E630<\/div>/
-    );
+    assert.match(elements.walletList.innerHTML, /account-address[^>]*>0x084A\.\.\.E630</);
+    assert.doesNotMatch(elements.walletList.innerHTML, />0x084A6171f6eCf0A4C8fA1C88ce53Cf725a23E630</);
   } finally {
     delete globalThis.document;
   }
@@ -145,8 +144,8 @@ test('账户管理给可用 MPC 钱包渲染账户详情入口', () => {
 
     assert.match(elements.walletList.innerHTML, /data-primary-account-id="mpc:mpc-1"/);
     assert.match(elements.walletList.innerHTML, /data-account-id="mpc:mpc-1"/);
-    assert.match(elements.walletList.innerHTML, /mpc-wallet-detail-btn/);
-    assert.match(elements.walletList.innerHTML, /查看 MPC 钱包详情/);
+    assert.match(elements.walletList.innerHTML, /mpc-wallet-sign-requests-btn/);
+    assert.match(elements.walletList.innerHTML, /MPC 请求/);
   } finally {
     delete globalThis.document;
   }
@@ -355,7 +354,7 @@ test('MPC 钱包详情只请求并展示当前钱包的会话', async () => {
     assert.equal(elements.mpcWalletDetailName.textContent, '家庭金库');
     assert.equal(elements.mpcWalletDetailStatus.textContent, '已完成');
     assert.equal(elements.mpcWalletDetailSigningStatus.textContent, '可签名');
-    assert.equal(elements.mpcWalletDetailAddress.textContent, '0x1111...1111');
+    assert.equal(elements.mpcWalletDetailAddress.textContent, '0x1111111111111111111111111111111111111111');
     assert.equal(elements.mpcWalletDetailThreshold.textContent, '2 / 3');
     assert.equal(elements.cancelMpcWalletCreationBtn.classList.contains('hidden'), true);
     assert.match(elements.mpcWalletDetailSessions.innerHTML, /轮次 2/);
@@ -392,7 +391,7 @@ test('MPC 钱包详情把签名材料缺失展示为短状态', () => {
       participants: ['0x1', '0x2'],
     }, []);
 
-    assert.equal(elements.mpcWalletDetailStatus.textContent, '签名准备中');
+    assert.equal(elements.mpcWalletDetailStatus.textContent, '等待签名准备');
     assert.equal(elements.mpcWalletDetailSigningStatus.textContent, '准备中');
     assert.equal(elements.prepareMpcWalletSigningBtn.classList.contains('hidden'), false);
   } finally {
@@ -432,23 +431,25 @@ test('HD 钱包头部点击打开第一个账户详情', () => {
   }
 });
 
-test('MPC 钱包账户行点击打开账户详情，右上角详情图标打开 MPC 详情', async () => {
+test('MPC 钱包账户行点击打开账户详情，右上角 MPC 请求图标打开请求列表', async () => {
   const mpcItem = createElement({
     tagName: 'div',
     _classes: 'account-item mpc-wallet-identity',
     dataset: { walletId: 'mpc-1', accountId: 'mpc:mpc-1' },
   });
-  const detailBtn = createElement({
+  const signRequestsBtn = createElement({
     tagName: 'button',
-    _classes: 'wallet-header-btn mpc-wallet-detail-btn',
+    _classes: 'wallet-header-btn mpc-wallet-sign-requests-btn',
     dataset: { walletId: 'mpc-1' },
   });
   const { document, elements } = createDocument({
     walletList: {
       tagName: 'div',
-      children: [mpcItem, detailBtn],
+      children: [mpcItem, signRequestsBtn],
     },
     mpcWalletDetailPage: { tagName: 'div', _classes: 'page hidden' },
+    mpcWalletSignRequestsPage: { tagName: 'div', _classes: 'page hidden' },
+    mpcWalletSignRequestsList: { tagName: 'div' },
     mpcWalletDetailName: { tagName: 'h3' },
     mpcWalletDetailStatus: { tagName: 'div' },
     mpcWalletDetailSigningStatus: { tagName: 'div' },
@@ -477,6 +478,7 @@ test('MPC 钱包账户行点击打开账户详情，右上角详情图标打开 
           },
           sessions: [],
         }),
+        listMpcSignRequests: async () => ({ success: true, items: [] }),
       },
     });
     controller.mpcWalletsById.set('mpc-1', {
@@ -501,7 +503,10 @@ test('MPC 钱包账户行点击打开账户详情，右上角详情图标打开 
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     assert.deepEqual(openedAccounts, ['mpc:mpc-1']);
-    assert.equal(elements.mpcWalletDetailPage.classList.contains('hidden'), false);
+    assert.equal(controller.activeMpcWalletId, 'mpc-1');
+    assert.equal(elements.mpcWalletSignRequestsPage.classList.contains('hidden'), false);
+    assert.equal(elements.mpcWalletDetailPage.classList.contains('hidden'), true);
+    assert.match(elements.mpcWalletSignRequestsList.innerHTML, /暂无 MPC 请求/);
   } finally {
     delete globalThis.document;
   }
@@ -832,6 +837,216 @@ test('拒绝未接受 MPC 邀请会忽略邀请并刷新列表', async () => {
     assert.equal(controller.activeMpcInviteId, '');
     assert.equal(elements.accountsPage.classList.contains('hidden'), false);
     assert.equal(elements.mpcWalletDetailPage.classList.contains('hidden'), true);
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+test('账户管理把 Aux-info 失败展示为签名准备失败，而不是一直准备中', () => {
+  const { document, elements } = createDocument({ walletList: { tagName: 'div' } });
+  globalThis.document = document;
+  try {
+    const controller = new AccountListController({ wallet: {} });
+    controller.renderWalletList([{
+      id: 'mpc-1',
+      name: 'mpc-1884',
+      type: 'mpc',
+      status: 'keygen_completed',
+      address: '0x13037abff328b02e5e08e21dc82bfe5f316dd572',
+      threshold: 2,
+      participants: ['0x1', '0x2'],
+      auxInfoStatus: 'failed',
+      signingStatus: 'unavailable',
+      signingUnavailableReason: 'MPC_AUX_INFO_IDLE_TIMEOUT',
+      accounts: [],
+    }]);
+
+    assert.match(elements.walletList.innerHTML, /签名准备失败/);
+    assert.doesNotMatch(elements.walletList.innerHTML, /签名准备中/);
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+test('MPC 请求列表统一展示签名请求并给出等待卡点', async () => {
+  const { document, elements } = createDocument({
+    walletList: { tagName: 'div' },
+    mpcWalletSignRequestsList: { tagName: 'div' },
+    mpcWalletSignRequestDetailPage: { tagName: 'div', _classes: 'page hidden' },
+    mpcSignRequestType: { tagName: 'div' },
+    mpcSignRequestStatus: { tagName: 'div' },
+    mpcSignRequestId: { tagName: 'div' },
+    mpcSignRequestWalletId: { tagName: 'div' },
+    mpcSignRequestSessionId: { tagName: 'div' },
+    mpcSignRequestPayloadHash: { tagName: 'div' },
+    mpcSignRequestChainId: { tagName: 'div' },
+    mpcSignRequestCreatedAt: { tagName: 'div' },
+    mpcSignRequestCompletedAt: { tagName: 'div' },
+    mpcSignRequestTimeline: { tagName: 'div' }
+  });
+  globalThis.document = document;
+  try {
+    const controller = new AccountListController({
+      wallet: {
+        listMpcSignRequests: async () => ({
+          success: true,
+          items: [{
+            id: 'request-1',
+            walletId: 'mpc-1',
+            sessionId: 'session-1',
+            payloadType: 'transaction',
+            payloadHash: `0x${'ab'.repeat(32)}`,
+            chainId: 1,
+            status: 'pending',
+            approvals: ['0x1111111111111111111111111111111111111111'],
+            initiator: '0x2222222222222222222222222222222222222222',
+            createdAt: 1000,
+            updatedAt: 2000
+          }]
+        })
+      }
+    });
+    controller.activeMpcWalletId = 'mpc-1';
+
+    await controller.loadMpcWalletSignRequests();
+    assert.match(elements.mpcWalletSignRequestsList.innerHTML, /交易签名/);
+    assert.match(elements.mpcWalletSignRequestsList.innerHTML, /等待参与方/);
+    assert.match(elements.mpcWalletSignRequestsList.innerHTML, /data-mpc-sign-request-id="request-1"/);
+
+    controller.openMpcWalletSignRequestDetail('request-1');
+    assert.equal(elements.mpcSignRequestType.textContent, '交易签名');
+    assert.equal(elements.mpcSignRequestStatus.textContent, '等待参与方');
+    assert.match(elements.mpcSignRequestTimeline.innerHTML, /请求已创建/);
+    assert.match(elements.mpcSignRequestTimeline.innerHTML, /已收集 1 个参与方批准/);
+    assert.match(elements.mpcSignRequestTimeline.innerHTML, /等待参与方处理/);
+    assert.match(elements.mpcSignRequestTimeline.innerHTML, /参与方稍后上线也可以继续/);
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+test('MPC 请求列表统一展示创建、刷新、签名等操作，并写明卡在哪一步', async () => {
+  const { document, elements } = createDocument({
+    walletList: { tagName: 'div' },
+    mpcWalletSignRequestsList: { tagName: 'div' },
+    mpcWalletSignRequestDetailPage: { tagName: 'div', _classes: 'page hidden' },
+    mpcSignRequestType: { tagName: 'div' },
+    mpcSignRequestStatus: { tagName: 'div' },
+    mpcSignRequestRound: { tagName: 'div' },
+    mpcSignRequestId: { tagName: 'div' },
+    mpcSignRequestWalletId: { tagName: 'div' },
+    mpcSignRequestSessionId: { tagName: 'div' },
+    mpcSignRequestPayloadHash: { tagName: 'div' },
+    mpcSignRequestChainId: { tagName: 'div' },
+    mpcSignRequestCreatedAt: { tagName: 'div' },
+    mpcSignRequestCompletedAt: { tagName: 'div' },
+    mpcSignRequestCurrentState: { tagName: 'div' },
+    mpcSignRequestTimeline: { tagName: 'div' }
+  });
+  globalThis.document = document;
+  try {
+    const controller = new AccountListController({
+      wallet: {
+        getMpcSessions: async () => ({
+          success: true,
+          wallet: {
+            id: 'mpc-1',
+            name: '团队金库',
+            type: 'mpc',
+            status: 'active',
+            address: '0x084A6171f6eCf0A4C8fA1C88ce53Cf725a23E630',
+            threshold: 2,
+            participants: [
+              '0x1111111111111111111111111111111111111111',
+              '0x2222222222222222222222222222222222222222'
+            ]
+          },
+          sessions: [
+            {
+              id: 'keygen-1',
+              type: 'keygen',
+              walletId: 'mpc-1',
+              status: 'keygen_running',
+              round: 2,
+              threshold: 2,
+              participants: [
+                '0x1111111111111111111111111111111111111111',
+                '0x2222222222222222222222222222222222222222'
+              ],
+              createdAt: 1000,
+              updatedAt: 3000
+            },
+            {
+              id: 'refresh-1',
+              type: 'refresh',
+              walletId: 'mpc-1',
+              status: 'completed',
+              round: 1,
+              createdAt: 900,
+              updatedAt: 950
+            },
+            {
+              id: 'sign-session-1',
+              type: 'sign',
+              walletId: 'mpc-1',
+              status: 'completed',
+              round: 1,
+              createdAt: 800,
+              updatedAt: 850
+            }
+          ]
+        }),
+        listMpcSignRequests: async () => ({
+          success: true,
+          items: [{
+            id: 'request-1',
+            walletId: 'mpc-1',
+            sessionId: 'sign-session-1',
+            payloadType: 'transaction',
+            status: 'pending',
+            threshold: 2,
+            approvals: ['0x1111111111111111111111111111111111111111'],
+            createdAt: 2000,
+            updatedAt: 4000
+          }]
+        })
+      }
+    });
+    controller.activeMpcWalletId = 'mpc-1';
+    controller.mpcWalletsById.set('mpc-1', {
+      id: 'mpc-1',
+      status: 'active',
+      threshold: 2,
+      participants: [
+        '0x1111111111111111111111111111111111111111',
+        '0x2222222222222222222222222222222222222222'
+      ]
+    });
+
+    await controller.loadMpcWalletSignRequests();
+
+    const listHtml = elements.mpcWalletSignRequestsList.innerHTML;
+    assert.match(listHtml, /交易签名/);
+    assert.match(listHtml, /创建 MPC 钱包/);
+    assert.match(listHtml, /密钥刷新/);
+    assert.equal((listHtml.match(/data-mpc-sign-request-id="sign-session-1"/g) || []).length, 0);
+    assert.match(listHtml, /等待 0x222222\.\.\.222222/);
+    assert.equal(controller.formatMpcSignRequestType({ type: 'add_participant' }), '增加参与方');
+    assert.equal(controller.formatMpcSignRequestType({ type: 'remove_participant' }), '移除参与方');
+    assert.equal(controller.formatMpcSignRequestType({ type: 'verify' }), '钱包验证');
+
+    controller.openMpcWalletSignRequestDetail('request-1');
+    assert.match(elements.mpcSignRequestCurrentState.textContent, /已收到 1 \/ 2 个参与方批准/);
+    assert.match(elements.mpcSignRequestCurrentState.textContent, /稍后上线也可以继续/);
+    assert.match(elements.mpcSignRequestTimeline.innerHTML, /已收集 1 个参与方批准/);
+    assert.match(elements.mpcSignRequestTimeline.innerHTML, /等待参与方处理/);
+
+    controller.openMpcWalletSignRequestDetail('session:keygen-1');
+    assert.equal(elements.mpcSignRequestType.textContent, '创建 MPC 钱包');
+    assert.equal(elements.mpcSignRequestRound.textContent, '第 2 轮');
+    assert.match(elements.mpcSignRequestCurrentState.textContent, /第 2 轮/);
+    assert.match(elements.mpcSignRequestTimeline.innerHTML, /参与方已登记/);
+    assert.match(elements.mpcSignRequestTimeline.innerHTML, /已推进到第 2 轮/);
   } finally {
     delete globalThis.document;
   }

@@ -119,7 +119,16 @@ export class PopupController {
     this.accountListController = null;
     this.accountDetailController = new AccountDetailController({
       wallet: this.wallet,
-      onWalletListRefresh: () => this.accountListController?.loadWalletList()
+      onWalletListRefresh: () => this.accountListController?.loadWalletList(),
+      onOpenMpcWalletDetail: (walletId) => {
+        if (!this.accountListController) return;
+        void this.accountListController.openMpcWalletDetail(walletId);
+      },
+      onOpenMpcWalletRequests: (walletId) => {
+        if (!this.accountListController) return;
+        this.accountListController.activeMpcWalletId = walletId;
+        void this.accountListController.openMpcWalletSignRequestsPage();
+      }
     });
     this.accountModalsController = new AccountModalsController({
       wallet: this.wallet,
@@ -745,6 +754,8 @@ export class PopupController {
       tokenAddPage: 'walletPage',
       accountDetailPage: 'accountsPage',
       mpcWalletDetailPage: 'accountsPage',
+      mpcWalletSignRequestsPage: 'mpcWalletDetailPage',
+      mpcWalletSignRequestDetailPage: 'mpcWalletSignRequestsPage',
       settingsPage: 'walletPage',
       contactsPage: document.getElementById('contactsPage')?.dataset?.returnPage || 'walletPage',
       sitesPage: 'walletPage',

@@ -1,12 +1,16 @@
 import { showPage, showSuccess, showError, copyAddressToClipboard, generateQRCode, createCopyToastHandler } from '../../common/ui/index.js';
 import { shortenAddress, generateAvatar } from '../../common/chain/index.js';
+import { escapeHtml } from '../../common/ui/html-ui.js';
 
 export class AccountDetailController {
-  constructor({ wallet, onWalletListRefresh }) {
+  constructor({ wallet, onWalletListRefresh, onOpenMpcWalletDetail, onOpenMpcWalletRequests }) {
     this.wallet = wallet;
     this.onWalletListRefresh = onWalletListRefresh;
+    this.onOpenMpcWalletDetail = onOpenMpcWalletDetail;
+    this.onOpenMpcWalletRequests = onOpenMpcWalletRequests;
     this.currentDetailAccountId = null;
     this.currentDetailAddress = '';
+    this.currentMpcWalletId = '';
   }
 
   bindEvents() {
@@ -73,6 +77,13 @@ export class AccountDetailController {
         this.handleExportAccountQr();
       });
     }
+
+    document.getElementById('openAccountMpcDetailBtn')?.addEventListener('click', () => {
+      if (this.currentMpcWalletId) this.onOpenMpcWalletDetail?.(this.currentMpcWalletId);
+    });
+    document.getElementById('openAccountMpcRequestsBtn')?.addEventListener('click', () => {
+      if (this.currentMpcWalletId) this.onOpenMpcWalletRequests?.(this.currentMpcWalletId);
+    });
   }
 
   async openAccountDetails(accountId) {
@@ -85,6 +96,12 @@ export class AccountDetailController {
 
       this.currentDetailAccountId = account.id;
       this.currentDetailAddress = account.address || '';
+      const isMpcAccount = String(account.walletType || account.type || '').trim().toLowerCase() === 'mpc'
+        || String(account.id || '').startsWith('mpc:');
+      this.currentMpcWalletId = isMpcAccount
+        ? String(account.walletId || String(account.id || '').replace(/^mpc:/, '')).trim()
+        : '';
+      await this.renderMpcWalletSection(account, isMpcAccount);
 
       const nameEl = document.getElementById('accountDetailNameText');
       const nameInput = document.getElementById('accountDetailNameInput');
@@ -135,6 +152,69 @@ export class AccountDetailController {
       console.error('[AccountDetailController] 打开账户详情失败:', error);
       showError('操作失败');
     }
+  }
+
+  async renderMpcWalletSection(account, isMpcAccount) {
+    const section = document.getElementById('accountDetailMpcSection');
+    if (!section) return;
+    if (!isMpcAccount || !this.currentMpcWalletId) {
+      section.classList.add('hidden');
+      return;
+    }
+
+    let wallet = null;
+    if (typeof this.wallet.getMpcSessions === 'function') {
+      try {
+        const result = await this.wallet.getMpcSessions(this.currentMpcWalletId, { localOnly: true });
+        if (result?.wallet?.id) wallet = result.wallet;
+      } catch (error) {
+        console.warn('[AccountDetailController] 加载 MPC 钱包详情失败:', error);
+      }
+    }
+
+    const name = wallet?.name || account.name || 'MPC 钱包';
+    const address = wallet?.address || account.address || '';
+    const participants = Array.isArray(wallet?.participants) ? wallet.participants : [];
+    const threshold = wallet?.threshold || '-';
+    const status = this.formatMpcWalletStatus(wallet || account);
+
+    const setName = (id, value) => {
+      const element = document.getElementById(id);
+      if (element) element.textContent = value;
+    };
+    setName('accountDetailMpcName', name);
+    setName('accountDetailMpcAddress', address || '-');
+    setName('accountDetailMpcStatus', status);
+    setName('accountDetailMpcThreshold', `${threshold} / ${participants.length || '-'}`);
+
+    const participantsEl = document.getElementById('accountDetailMpcParticipants');
+    if (participantsEl) {
+      participantsEl.innerHTML = participants.length
+        ? `<div class="mpc-participants-list">${participants.map((participant, index) => `
+          <div class="mpc-participant-item">
+            <span class="mpc-participant-index">${index + 1}</span>
+            <span class="mpc-participant-address">${escapeHtml(participant)}</span>
+          </div>
+        `).join('')}</div>`
+        : '-';
+    }
+    section.classList.remove('hidden');
+  }
+
+  formatMpcWalletStatus(wallet = {}) {
+    const status = String(wallet?.status || '').trim().toLowerCase();
+    const labels = {
+      pending_invite: '待接受邀请',
+      keygen_pending: '等待参与者加入',
+      keygen_ready: '等待密钥生成',
+      keygen_running: '密钥生成中',
+      keygen_completed: wallet?.address ? '签名准备中' : '密钥已生成',
+      keygen_interrupted: '创建中断',
+      active: '已完成',
+      failed: '密钥生成失败'
+    };
+    if (wallet?.address && String(wallet?.signingStatus || '').trim() === 'available') return '可签名';
+    return labels[status] || (wallet?.address ? '签名准备中' : '准备中');
   }
 
   async handleAccountAddressCopy() {
