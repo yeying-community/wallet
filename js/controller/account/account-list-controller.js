@@ -247,26 +247,27 @@ export class AccountListController {
 
   async loadWalletList() {
     try {
-      const [wallets] = await Promise.all([
-        this.wallet.getWalletList(),
-        this.loadPendingMpcInvites()
-      ]);
-
-      this.renderWalletList(
-        wallets,
-        (id) => this.onOpenAccountDetails?.(id),
-        (id) => this.onOpenDeleteAccount?.(id),
-        (walletId) => this.onOpenCreateAccount?.(walletId),
-        (walletId) => this.onViewMnemonic?.(walletId),
-        (accountId) => this.onViewPrivateKey?.(accountId),
-        this.pendingMpcInvites,
-        (accountId) => this.onExportAccountKeyfile?.(accountId),
-        (walletId) => this.onExportWallet?.(walletId)
-      );
+      const wallets = await this.wallet.getWalletList();
+      this.renderLoadedWalletList(wallets);
+      void this.loadPendingMpcInvites().then(() => this.renderLoadedWalletList(wallets));
     } catch (error) {
       console.error('[AccountListController] 加载钱包列表失败:', error);
       this.renderWalletList([]);
     }
+  }
+
+  renderLoadedWalletList(wallets) {
+    this.renderWalletList(
+      wallets,
+      (id) => this.onOpenAccountDetails?.(id),
+      (id) => this.onOpenDeleteAccount?.(id),
+      (walletId) => this.onOpenCreateAccount?.(walletId),
+      (walletId) => this.onViewMnemonic?.(walletId),
+      (accountId) => this.onViewPrivateKey?.(accountId),
+      this.pendingMpcInvites,
+      (accountId) => this.onExportAccountKeyfile?.(accountId),
+      (walletId) => this.onExportWallet?.(walletId)
+    );
   }
 
   async loadPendingMpcInvites() {

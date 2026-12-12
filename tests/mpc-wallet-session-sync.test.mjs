@@ -2019,7 +2019,7 @@ test('钱包列表会用本地 session name 修复已有 MPC 钱包名称', asyn
   assert.equal(wallet.name, 'mpc10');
 });
 
-test('钱包列表会自动同步未完成 MPC 钱包的远端 session 状态', async () => {
+test('钱包列表只读取本地状态，不等待协调器的 MPC session 请求', async () => {
   await saveMpcWallet({
     id: 'mpc-wallet-1',
     name: 'mpc10',
@@ -2033,27 +2033,13 @@ test('钱包列表会自动同步未完成 MPC 钱包的远端 session 状态', 
   });
 
   const originalGetSessions = mpcService.getSessions;
-  mpcService.getSessions = async (walletId) => {
-    assert.equal(walletId, 'mpc-wallet-1');
-    const nextWallet = {
-      id: 'mpc-wallet-1',
-      name: 'mpc10',
-      type: 'mpc',
-      status: 'keygen_running',
-      keygenSessionId: 'session-1',
-      threshold: 1,
-      participants: ['0x1', '0x2'],
-      updatedAt: 2000,
-    };
-    await saveMpcWallet(nextWallet);
-    return { wallet: nextWallet, sessions: [{ id: 'session-1', status: 'rounds' }] };
-  };
+  mpcService.getSessions = () => new Promise(() => {});
 
   try {
     const result = await HandleGetWalletList();
 
     assert.equal(result.success, true);
-    assert.equal(result.wallets.find((wallet) => wallet.id === 'mpc-wallet-1')?.status, 'keygen_running');
+    assert.equal(result.wallets.find((wallet) => wallet.id === 'mpc-wallet-1')?.status, 'keygen_pending');
   } finally {
     mpcService.getSessions = originalGetSessions;
   }

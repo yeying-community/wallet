@@ -3,6 +3,31 @@ import assert from 'node:assert/strict';
 import { createDocument, createElement } from './_helpers/dom-stub.js';
 import { AccountListController } from '../js/controller/account/account-list-controller.js';
 
+test('钱包列表先展示本地钱包，不等待 MPC 邀请服务响应', async () => {
+  const { document, elements } = createDocument({ walletList: { tagName: 'div' } });
+  globalThis.document = document;
+  try {
+    const controller = new AccountListController({
+      wallet: {
+        getWalletList: async () => [{
+          id: 'wallet-1',
+          name: '本地钱包',
+          type: 'imported',
+          accounts: [{ id: 'account-1', name: '账户一', address: '0x1111111111111111111111111111111111111111' }]
+        }],
+        listMpcInvites: () => new Promise(() => {})
+      }
+    });
+
+    await controller.loadWalletList();
+
+    assert.match(elements.walletList.innerHTML, /本地钱包/);
+    assert.match(elements.walletList.innerHTML, /0x1111\.\.\.1111/);
+  } finally {
+    delete globalThis.document;
+  }
+});
+
 test('账户管理按三行结构展示待 Keygen 的 MPC 钱包', () => {
   const { document, elements } = createDocument({ walletList: { tagName: 'div' } });
   globalThis.document = document;

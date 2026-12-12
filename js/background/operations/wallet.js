@@ -276,33 +276,6 @@ async function repairMpcWalletNamesFromLocalSessions(mpcWallets = []) {
   return repaired;
 }
 
-function isIncompleteMpcWallet(wallet) {
-  if (!wallet || wallet.type !== 'mpc') return false;
-  if (String(wallet.address || '').trim()) return false;
-  return String(wallet.keygenSessionId || wallet.sessionId || '').trim() !== '';
-}
-
-async function syncIncompleteMpcWalletsFromCoordinator(mpcWallets = []) {
-  const syncedWallets = [];
-  for (const wallet of Array.isArray(mpcWallets) ? mpcWallets : []) {
-    if (!isIncompleteMpcWallet(wallet)) {
-      syncedWallets.push(wallet);
-      continue;
-    }
-    try {
-      const sessions = await mpcService.getSessions(wallet.id);
-      const syncedWallet = sessions?.wallet && typeof sessions.wallet === 'object'
-        ? sessions.wallet
-        : await getMpcWalletList().then(list => list.find(item => item?.id === wallet.id));
-      syncedWallets.push(syncedWallet || wallet);
-    } catch (error) {
-      console.warn('[WalletOperations] MPC 钱包状态自动同步失败:', wallet.id, error?.message || error);
-      syncedWallets.push(wallet);
-    }
-  }
-  return syncedWallets;
-}
-
 async function reconcileMpcWalletSigningReadiness(mpcWallets = []) {
   const reconciled = [];
   for (const wallet of Array.isArray(mpcWallets) ? mpcWallets : []) {
@@ -381,7 +354,7 @@ export async function HandleGetWalletList() {
     const walletsData = await getWallets();
     const repairedMpcWallets = await repairMpcWalletNamesFromLocalSessions(await getMpcWalletList());
     const mpcWallets = await reconcileMpcWalletSigningReadiness(
-      await syncIncompleteMpcWalletsFromCoordinator(repairedMpcWallets)
+      repairedMpcWallets
     );
 
     // 按 walletId 分组
