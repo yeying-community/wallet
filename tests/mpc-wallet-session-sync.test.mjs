@@ -64,6 +64,9 @@ const {
 
 test.beforeEach(async () => {
   await chrome.storage.local.clear();
+  mpcService._wireStateEncryptionPassword = 'mpc-session-sync-test-wire-key';
+  mpcService._wireStateEncryptionKeyPersisted = true;
+  mpcService._wireStateEncryptionKeyPromise = null;
   state.keyring = null;
   for (const pump of mpcService._wireSessionPumps.values()) {
     pump.stop?.();

@@ -925,6 +925,46 @@ test('MPC 请求列表统一展示签名请求并给出等待卡点', async () =
   }
 });
 
+test('MPC 请求页会加载所有分页而不是静默截断到第一页', async () => {
+  const { document, elements } = createDocument({
+    mpcWalletSignRequestsList: { tagName: 'div' }
+  });
+  globalThis.document = document;
+  const calls = [];
+  try {
+    const controller = new AccountListController({
+      wallet: {
+        listMpcSignRequests: async ({ page, pageSize }) => {
+          calls.push({ page, pageSize });
+          const total = 101;
+          const start = (page - 1) * pageSize;
+          const count = Math.min(pageSize, total - start);
+          return {
+            success: true,
+            page: { total, page, pageSize },
+            items: Array.from({ length: count }, (_, index) => ({
+              id: `request-${start + index}`,
+              walletId: 'mpc-pages',
+              sessionId: 'session-pages',
+              status: 'pending',
+              createdAt: start + index + 1,
+            }))
+          };
+        },
+        getMpcSessions: async () => ({ success: true, sessions: [] }),
+        getMpcAuditLogs: async () => ({ success: true, logs: [] })
+      }
+    });
+    controller.activeMpcWalletId = 'mpc-pages';
+    const loaded = await controller.loadMpcWalletSignRequests();
+    assert.deepEqual(calls, [{ page: 1, pageSize: 100 }, { page: 2, pageSize: 100 }]);
+    assert.equal(loaded.length, 101);
+    assert.match(elements.mpcWalletSignRequestsList.innerHTML, /request-100/);
+  } finally {
+    delete globalThis.document;
+  }
+});
+
 test('MPC 请求列表统一展示创建、刷新、签名等操作，并写明卡在哪一步', async () => {
   const { document, elements } = createDocument({
     walletList: { tagName: 'div' },
@@ -1047,6 +1087,119 @@ test('MPC 请求列表统一展示创建、刷新、签名等操作，并写明�
     assert.match(elements.mpcSignRequestCurrentState.textContent, /第 2 轮/);
     assert.match(elements.mpcSignRequestTimeline.innerHTML, /参与方已登记/);
     assert.match(elements.mpcSignRequestTimeline.innerHTML, /已推进到第 2 轮/);
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+test('MPC 请求详情使用协调器时间线并按 requestId 隔离同一会话的签名事件', async () => {
+  const { document, elements } = createDocument({
+    walletList: { tagName: 'div' },
+    mpcWalletSignRequestsList: { tagName: 'div' },
+    mpcWalletSignRequestDetailPage: { tagName: 'div', _classes: 'page hidden' },
+    mpcSignRequestType: { tagName: 'div' },
+    mpcSignRequestStatus: { tagName: 'div' },
+    mpcSignRequestRound: { tagName: 'div' },
+    mpcSignRequestId: { tagName: 'div' },
+    mpcSignRequestWalletId: { tagName: 'div' },
+    mpcSignRequestSessionId: { tagName: 'div' },
+    mpcSignRequestPayloadHash: { tagName: 'div' },
+    mpcSignRequestChainId: { tagName: 'div' },
+    mpcSignRequestCreatedAt: { tagName: 'div' },
+    mpcSignRequestCompletedAt: { tagName: 'div' },
+    mpcSignRequestCurrentState: { tagName: 'div' },
+    mpcSignRequestTimeline: { tagName: 'div' }
+  });
+  globalThis.document = document;
+  try {
+    let sessionOptions = null;
+    const controller = new AccountListController({
+      wallet: {
+        listMpcSignRequests: async () => ({
+          success: true,
+          items: [{
+            id: 'ongoing',
+            walletId: 'mpc-timeline',
+            sessionId: 'session-shared',
+            status: 'pending',
+          }, {
+            id: 'request-current',
+            walletId: 'mpc-timeline',
+            sessionId: 'session-shared',
+            status: 'completed',
+            createdAt: '2026-05-01T10:00:00.000Z',
+            completedAt: '2026-05-01T10:00:05.000Z',
+            updatedAt: '2026-05-01T10:00:05.000Z'
+          }]
+        }),
+        getMpcSessions: async (_walletId, options) => {
+          sessionOptions = options;
+          return { success: true, sessions: [] };
+        },
+        getMpcAuditLogs: async () => ({
+          success: true,
+          logs: [
+            {
+              sessionId: 'session-shared', action: 'event-message', message: '收到会话消息 sign',
+              metadata: { eventType: 'message', protocol: 'sign', requestId: 'ongoing', round: 2 },
+            },
+            {
+              sessionId: 'session-shared',
+              action: 'event-sign-request',
+              message: '协调器收到当前签名请求',
+              time: '2026-05-01T10:00:01.000Z',
+              metadata: { eventType: 'sign-request', requestId: 'request-current', status: 'pending' }
+            },
+            {
+              sessionId: 'session-shared',
+              action: 'wire-sign-completed',
+              message: '当前请求签名完成',
+              time: '2026-05-01T10:00:04.000Z',
+              metadata: { requestId: 'request-current' }
+            },
+            {
+              sessionId: 'session-shared',
+              action: 'event-sign-request',
+              message: '旧版本签名请求事件',
+              time: '2026-05-01T10:00:02.000Z'
+            },
+            {
+              sessionId: 'session-shared',
+              action: 'wire-sign-completed',
+              message: '另一个请求签名完成',
+              time: '2026-05-01T10:00:03.000Z',
+              metadata: { requestId: 'request-other' }
+            },
+            {
+              sessionId: 'session-shared',
+              action: 'event-session-update',
+              message: 'Keygen 会话状态更新',
+              time: '2026-05-01T10:00:02.000Z',
+              metadata: { eventType: 'session-update', status: 'active' }
+            }
+          ]
+        })
+      }
+    });
+    controller.activeMpcWalletId = 'mpc-timeline';
+
+    await controller.loadMpcWalletSignRequests();
+    assert.deepEqual(sessionOptions, { localOnly: false });
+    controller.openMpcWalletSignRequestDetail('ongoing');
+    assert.equal(elements.mpcSignRequestStatus.textContent, '签名进行中');
+    assert.equal(elements.mpcSignRequestRound.textContent, '第 2 轮');
+    assert.match(elements.mpcSignRequestCurrentState.textContent, /当前第 2 轮/);
+    assert.match(elements.mpcSignRequestTimeline.innerHTML, /已进入第 2 轮签名/);
+    controller.openMpcWalletSignRequestDetail('request-current');
+
+    const timeline = elements.mpcSignRequestTimeline.innerHTML;
+    assert.ok(timeline.indexOf('协调器收到当前签名请求') < timeline.indexOf('当前请求签名完成'));
+    assert.match(timeline, /当前请求签名完成/);
+    assert.doesNotMatch(timeline, /旧版本签名请求事件/);
+    assert.doesNotMatch(timeline, /另一个请求签名完成/);
+    assert.doesNotMatch(timeline, /Keygen 会话状态更新/);
+    assert.doesNotMatch(timeline, /当前状态/);
+    assert.ok(timeline.includes(controller.formatMpcSignRequestTime('2026-05-01T10:00:04.000Z')));
   } finally {
     delete globalThis.document;
   }

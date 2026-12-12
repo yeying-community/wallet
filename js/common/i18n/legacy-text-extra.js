@@ -1159,7 +1159,20 @@ export const extraEnglishText = Object.freeze({
   "等待各参与方完成当前轮次。": "Waiting for each participant to complete the current round.",
   "请求已完成": "Request completed",
   "MPC 协议已结束。": "The MPC protocol has finished.",
-  "签名结果已生成。": "Signature result generated."
+  "签名结果已生成。": "Signature result generated.",
+  "协调器事件": "Coordinator event",
+  "收到签名请求": "Signature request received",
+  "会话状态更新": "Session status updated",
+  "参与方已加入": "Participant joined",
+  "密钥生成已启动": "Key generation started",
+  "密钥生成已完成": "Key generation completed",
+  "签名准备已启动": "Signing preparation started",
+  "签名准备已完成": "Signing preparation completed",
+  "签名准备超时": "Signing preparation timed out",
+  "自动重试已耗尽": "Automatic retries exhausted",
+  "签名请求已完成": "Signature request completed",
+  "协议推进已停止": "Protocol processing stopped",
+  "MPC 状态更新": "MPC status updated"
 });
 
 export const englishPatterns = Object.freeze({

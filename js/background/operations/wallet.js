@@ -2034,21 +2034,19 @@ export async function changePassword(oldPassword, newPassword) {
     }
   }
 
-  // 2) 一次性原子写入钱包与账户，避免逐账户写入被 Service Worker 回收打断、
-  //    造成新旧密码混杂导致导出/解锁失败。chrome.storage.local.set 单次写多个 key 即为原子。
+  // 2) 先准备 MPC 密钥的重加密结果，但不单独写入。
+  //    钱包、身份和 MPC 密钥在同一次 storage.set 中切换，避免中断后密码新旧不一致。
+  const mpcPasswordChange = await mpcService.preparePasswordChange(oldPassword, newPassword);
+
+  // 3) 一次性原子写入钱包、账户、身份和 MPC 密钥，避免 Service Worker 中断后
+  //    只有部分数据切换到新密码。
   await setStorage({
     [WalletStorageKeys.WALLETS]: nextWalletsMap,
     [WalletStorageKeys.ACCOUNTS]: nextAccountsMap,
-    [IdentityStorageKeys.IDENTITIES]: nextIdentitiesMap
+    [IdentityStorageKeys.IDENTITIES]: nextIdentitiesMap,
+    ...mpcPasswordChange.storageItems
   });
-
-  // 3) 钱包密钥一致后再迁移 MPC 设备密钥。MPC 为独立存储，失败不应回退已成功的钱包改密，
-  //    仅记录告警，由 MPC 流程单独重试。
-  try {
-    await mpcService.reencryptDeviceKeys(oldPassword, newPassword);
-  } catch (error) {
-    console.warn('[ChangePassword] MPC 设备密钥重加密失败，钱包密码已更新:', error?.message || error);
-  }
+  mpcService.completePasswordChange(mpcPasswordChange);
 
   cachePassword(newPassword, TIMEOUTS.PASSWORD);
   resetLockTimer();

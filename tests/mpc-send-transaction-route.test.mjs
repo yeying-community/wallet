@@ -110,6 +110,9 @@ test.beforeEach(async () => {
   nextTabId = 1000;
   resetState();
   resetMpcTssEngineForTests();
+  mpcService._wireStateEncryptionPassword = 'mpc-transaction-test-wire-key';
+  mpcService._wireStateEncryptionKeyPersisted = true;
+  mpcService._wireStateEncryptionKeyPromise = null;
   mpcService._wireSessionCursors.clear();
   mpcService._wireSessionAdapters.clear();
 });

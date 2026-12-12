@@ -899,26 +899,49 @@ export class AccountListController {
 
     let signError = null;
     let sessionError = null;
+    let auditError = null;
     const signRequestTask = typeof this.wallet.listMpcSignRequests === 'function'
-      ? this.wallet.listMpcSignRequests({ walletId, pageSize: 50 }).catch((error) => {
+      ? (async () => {
+        const items = [];
+        const pageSize = 100;
+        for (let page = 1; ; page += 1) {
+          const result = await this.wallet.listMpcSignRequests({ walletId, page, pageSize });
+          if (result?.success === false) throw new Error(result.error || 'MPC_SIGN_REQUEST_LIST_FAILED');
+          const batch = Array.isArray(result?.items) ? result.items : [];
+          items.push(...batch);
+          const total = Number(result?.page?.total);
+          if (!batch.length || !Number.isFinite(total) || page * pageSize >= total) break;
+        }
+        return { success: true, items };
+      })().catch((error) => {
         signError = error;
         return { success: false, items: [] };
       })
       : Promise.resolve({ success: false, items: [], unsupported: true });
     const sessionTask = typeof this.wallet.getMpcSessions === 'function'
-      ? this.wallet.getMpcSessions(walletId, { localOnly: options?.localOnly !== false }).catch((error) => {
+      ? this.wallet.getMpcSessions(walletId, { localOnly: options?.localOnly === true }).catch((error) => {
         sessionError = error;
         return { success: false, sessions: [] };
       })
       : Promise.resolve({ success: true, sessions: [] });
+    const auditTask = typeof this.wallet.getMpcAuditLogs === 'function'
+      ? this.wallet.getMpcAuditLogs().catch((error) => {
+        auditError = error;
+        return { success: false, logs: [] };
+      })
+      : Promise.resolve({ success: true, logs: [] });
 
-    const [signResult, sessionResult] = await Promise.all([signRequestTask, sessionTask]);
+    const [signResult, sessionResult, auditResult] = await Promise.all([signRequestTask, sessionTask, auditTask]);
+    if (walletId !== this.activeMpcWalletId) return [];
     const signItems = signResult?.success === false
       ? []
       : (Array.isArray(signResult?.items) ? signResult.items : []);
     const sessions = sessionResult?.success === false
       ? []
       : (Array.isArray(sessionResult?.sessions) ? sessionResult.sessions : []);
+    const auditLogs = auditResult?.success === false
+      ? []
+      : (Array.isArray(auditResult?.logs) ? auditResult.logs : []);
 
     if (sessionResult?.wallet?.id) {
       this.mpcWalletsById.set(sessionResult.wallet.id, sessionResult.wallet);
@@ -934,9 +957,23 @@ export class AccountListController {
         const sessionId = String(session?.id || '').trim();
         return !(type === 'sign' && signSessionIds.has(sessionId));
       })
-      .map(session => this.buildMpcRequestFromSession(session, walletId));
+      .map(session => ({
+        ...this.buildMpcRequestFromSession(session, walletId),
+        timelineEvents: this.getMpcSessionAuditEvents(auditLogs, session)
+      }));
 
-    this.mpcSignRequests = [...signItems, ...sessionRequests];
+    const signRequestsWithTimeline = signItems.map(request => {
+      const timelineEvents = auditLogs.filter(event => event.sessionId === request.sessionId
+        && Boolean(request.id) && event.metadata?.requestId === request.id);
+      // The coordinator keeps the request pending while the parties exchange rounds.
+      const round = timelineEvents.reduce((latest, event) => (
+        event.metadata?.protocol === 'sign' && Number.isInteger(event.metadata.round)
+          ? Math.max(latest, event.metadata.round) : latest
+      ), Number(request.round) || 0);
+      return { ...request, round, status: request.status === 'pending' && round > 0 ? 'rounds' : request.status, timelineEvents };
+    });
+
+    this.mpcSignRequests = [...signRequestsWithTimeline, ...sessionRequests];
     this.renderMpcWalletSignRequestsList();
 
     if (signError && !sessions.length) {
@@ -948,6 +985,9 @@ export class AccountListController {
     }
     if (sessionError) {
       console.warn('[AccountListController] 加载 MPC 会话记录失败:', sessionError);
+    }
+    if (auditError) {
+      console.warn('[AccountListController] 加载 MPC 时间线失败:', auditError);
     }
     if (options?.showToast) showSuccess('MPC 请求已刷新');
     return this.mpcSignRequests;
@@ -1041,8 +1081,26 @@ export class AccountListController {
   }
 
   formatMpcSignRequestTime(value) {
-    const timestamp = Number(value);
+    const timestamp = this.parseMpcTimestamp(value);
     return Number.isFinite(timestamp) && timestamp > 0 ? formatLocaleDateTime(timestamp) : '-';
+  }
+
+  parseMpcTimestamp(value) {
+    if (value === null || value === undefined || value === '') return 0;
+    const numeric = Number(value);
+    if (Number.isFinite(numeric)) return numeric > 0 ? numeric : 0;
+    const parsed = Date.parse(String(value));
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  }
+
+  getMpcSessionAuditEvents(auditLogs = [], session = {}) {
+    const sessionId = String(session?.id || '').trim();
+    return auditLogs.filter(event => (
+      event.sessionId === sessionId
+      && !event.action?.includes('sign-request') && !event.action?.startsWith('wire-sign-')
+      && event.metadata?.protocol !== 'sign'
+      && (!event.metadata?.requestId || event.action?.startsWith('wire-aux-info-'))
+    ));
   }
 
   getMpcRequestParticipants(request = {}) {
@@ -1096,7 +1154,7 @@ export class AccountListController {
         const progress = Number.isFinite(required) && required > 0
           ? `已收到 ${approvals.length} / ${required} 个参与方批准`
           : `已收到 ${approvals.length} 个参与方批准`;
-        const waiting = missing.length
+        const waiting = approvals.length < required && missing.length
           ? `，等待 ${missing.map(item => this.shortenText(item, 8, 6)).join('、')}`
           : '，等待进入签名轮次';
         return `${progress}${waiting}。参与方稍后上线也可以继续。`;
@@ -1116,6 +1174,42 @@ export class AccountListController {
     const round = Number.isFinite(Number(request.round)) ? Number(request.round) : 0;
     const participants = this.getMpcRequestParticipants(request);
     const items = [];
+    const timelineEvents = Array.isArray(request?.timelineEvents)
+      ? request.timelineEvents
+        .filter(event => String(event?.message || event?.action || '').trim())
+        .sort((a, b) => this.parseMpcTimestamp(a?.time) - this.parseMpcTimestamp(b?.time))
+      : [];
+
+    if (timelineEvents.length) {
+      for (const event of timelineEvents) {
+        const level = String(event?.level || '').trim().toLowerCase();
+        const action = String(event?.action || '').trim();
+        items.push({
+          title: this.formatMpcTimelineEventTitle(action, event?.metadata),
+          detail: String(event?.message || action).trim(),
+          time: this.formatMpcSignRequestTime(event?.time),
+          state: level === 'error' || level === 'warn' ? 'danger' : 'done'
+        });
+      }
+      if (!['completed', 'keygen_completed', 'failed', 'rejected', 'expired', 'cancelled', 'interrupted', 'keygen_interrupted'].includes(status)) {
+        items.push({
+          title: '当前状态',
+          detail: this.buildMpcRequestNarrative(request),
+          time: '',
+          state: 'active'
+        });
+      } else if (!timelineEvents.some(event => event.metadata?.status === status
+          || (status === 'completed' && ['wire-sign-completed', 'event-sign-request-completed'].includes(event.action)))) {
+        items.push({
+          title: this.formatMpcSignRequestStatus(request),
+          detail: this.buildMpcRequestNarrative(request),
+          time: this.formatMpcSignRequestTime(request.completedAt || request.updatedAt),
+          state: ['completed', 'keygen_completed'].includes(status) ? 'done' : 'danger'
+        });
+      }
+      return items;
+    }
+
     items.push({
       title: '请求已创建',
       detail: request?.initiator
@@ -1186,6 +1280,36 @@ export class AccountListController {
     return items;
   }
 
+  formatMpcTimelineEventTitle(action = '', metadata = {}) {
+    const normalized = String(action || '').trim().toLowerCase();
+    if (normalized.startsWith('event-')) {
+      const eventType = String(metadata?.eventType || normalized.slice(6)).trim();
+      if (eventType === 'message' && metadata.protocol === 'sign') {
+        return metadata.round > 0 ? `已进入第 ${metadata.round} 轮签名` : '多方签名进行中';
+      }
+      const eventLabels = {
+        'sign-request': '收到签名请求',
+        'sign-request-completed': '签名请求已完成',
+        'session-update': '会话状态更新',
+        'participant-joined': '参与方已加入'
+      };
+      return eventLabels[eventType] || eventType || '协调器事件';
+    }
+    const labels = {
+      'session-created': '请求已创建',
+      'keygen-started': '密钥生成已启动',
+      'wire-keygen-started': '密钥生成已启动',
+      'wire-keygen-completed': '密钥生成已完成',
+      'wire-aux-info-started': '签名准备已启动',
+      'wire-aux-info-timeout': '签名准备超时',
+      'wire-aux-info-retry-exhausted': '自动重试已耗尽',
+      'wire-sign-completed': '签名请求已完成',
+      'wire-aux-info-completed': '签名准备已完成',
+      'wire-pump-stopped': '协议推进已停止'
+    };
+    return labels[normalized] || (action ? String(action).replace(/[-_]/g, ' ') : 'MPC 状态更新');
+  }
+
   renderMpcWalletSignRequestsList() {
     const container = document.getElementById('mpcWalletSignRequestsList');
     if (!container) return;
@@ -1194,7 +1318,7 @@ export class AccountListController {
       container.innerHTML = '<div class="empty-message">暂无 MPC 请求</div>';
       return;
     }
-    requests.sort((a, b) => Number(b?.updatedAt || b?.createdAt || 0) - Number(a?.updatedAt || a?.createdAt || 0));
+    requests.sort((a, b) => this.parseMpcTimestamp(b?.updatedAt || b?.createdAt) - this.parseMpcTimestamp(a?.updatedAt || a?.createdAt));
     container.innerHTML = requests.map((request) => {
       const status = String(request?.status || '').trim().toLowerCase();
       const statusClass = ['completed', 'active', 'keygen_completed'].includes(status)

@@ -60,6 +60,9 @@ test.beforeEach(async () => {
   await chrome.storage.local.clear();
   resetState();
   resetMpcTssEngineForTests();
+  mpcService._wireStateEncryptionPassword = 'mpc-routing-test-wire-key';
+  mpcService._wireStateEncryptionKeyPersisted = true;
+  mpcService._wireStateEncryptionKeyPromise = null;
   mpcService._wireSessionCursors.clear();
   mpcService._wireSessionAdapters.clear();
 });
@@ -335,6 +338,7 @@ test('MPC 签名入口会继续推进 wire sign 并返回后续轮次完成的�
           envelope: createMpcWireMessage({
             sessionId: 'session-1',
             protocol: 'sign',
+            requestId: Object.values(await getMpcSignRequests())[0].id,
             senderIndex: 1,
             audience: { 'one-party': { recipient_index: 0 } },
             payload: { Round1: { from: 1 } },
