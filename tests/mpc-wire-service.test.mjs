@@ -40,24 +40,40 @@ const {
 } = await import('../js/background/mpc-tss-engine.js');
 const { Cggmp24WasmEngine } = await import('../js/background/mpc-cggmp24-wasm-engine.js');
 const { createMpcWireMessage } = await import('../js/background/mpc-wire-protocol.js');
+const { encryptObject, decryptObject } = await import('../js/common/crypto/index.js');
 const {
+  MpcStorageKeys,
+  getMpcDeviceKey,
+  getMpcDeviceKeys,
   getMpcKeyShare,
   getMpcMessage,
   getMpcSession,
   getMpcSignRequest,
   getMpcWireState,
+  getMpcWireStateEncryptionKey,
   getMpcWallet,
+  saveMpcDeviceKey,
   saveMpcKeyShare,
   saveMpcSession,
   saveMpcSignRequest,
   saveMpcWireState,
-  saveMpcWallet
+  saveMpcWallet,
+  setMpcDeviceId,
+  setStorage
 } = await import('../js/storage/index.js');
 
 test.beforeEach(async () => {
   await chrome.storage.local.clear();
   mpcService._wireSessionCursors.clear();
   mpcService._wireSessionAdapters.clear();
+  mpcService._streamCursors.clear();
+  mpcService._streamReconnectAttempts.clear();
+  mpcService._isUnlocked = false;
+  mpcService._deviceId = null;
+  mpcService._deviceKeys = null;
+  mpcService._wireStateEncryptionPassword = 'unit-test-wire-state-key';
+  mpcService._wireStateEncryptionKeyPersisted = true;
+  mpcService._wireStateEncryptionKeyPromise = null;
   for (const pump of mpcService._wireSessionPumps.values()) {
     pump.stop?.();
   }
@@ -162,6 +178,263 @@ test('MpcTssStateMachineAdapter persists and restores wire session state', async
   });
   assert.equal(received.length, 1);
   assert.equal(updated.snapshot.counter, 2);
+});
+
+test('wire state store encrypts protocol snapshots and migrates older plaintext snapshots', async () => {
+  const stateStore = mpcService._createWireStateStore({
+    protocol: 'sign', senderIndex: 1, requestId: 'request-secret'
+  });
+  const snapshot = {
+    seedHex: 'private-seed',
+    keyShareRef: { completeKeyShare: { privateShare: 'sensitive' } }
+  };
+  await stateStore.save({
+    sessionId: 'session-protected',
+    snapshot
+  });
+  const stored = await getMpcWireState({
+    sessionId: 'session-protected', protocol: 'sign', participantIndex: 1, requestId: 'request-secret'
+  });
+  assert.equal(stored.snapshot, undefined);
+  assert.equal(stored.encryptedSnapshot.includes('private-seed'), false);
+  assert.deepEqual((await stateStore.load({
+    sessionId: 'session-protected', protocol: 'sign', senderIndex: 1, requestId: 'request-secret'
+  })).snapshot, snapshot);
+
+  await saveMpcWireState({
+    sessionId: 'session-legacy', protocol: 'keygen', participantIndex: 0,
+    snapshot: { seedHex: 'legacy-secret', protocol: 'keygen' }
+  });
+  await mpcService._migrateLegacyWireSnapshots();
+  const migrated = await getMpcWireState({
+    sessionId: 'session-legacy', protocol: 'keygen', participantIndex: 0
+  });
+  assert.equal(migrated.snapshot, undefined);
+  assert.equal(migrated.encryptedSnapshot.includes('legacy-secret'), false);
+  const legacyStateStore = mpcService._createWireStateStore({ protocol: 'keygen', senderIndex: 0 });
+  const legacy = await legacyStateStore.load({
+    sessionId: 'session-legacy', protocol: 'keygen', senderIndex: 0
+  });
+  assert.equal(legacy.snapshot.seedHex, 'legacy-secret');
+});
+
+test('wire snapshots use the supplied wallet password and persist an earlier temporary key on unlock', async () => {
+  const password = 'mpc-wire-snapshot-wallet-password';
+  mpcService._wireStateEncryptionPassword = 'legacy-temporary-wire-key';
+  mpcService._wireStateEncryptionKeyPersisted = false;
+  await mpcService._ensureWireStateEncryptionKey(password);
+  const stateStore = mpcService._createWireStateStore({
+    protocol: 'sign', senderIndex: 0, requestId: 'request-password-bound'
+  });
+  const temporaryKey = mpcService._wireStateEncryptionPassword;
+  await stateStore.save({
+    sessionId: 'session-password-bound',
+    snapshot: { protocol: 'sign', seedHex: 'restart-recovery-seed' },
+    password
+  });
+
+  const storedKey = await getMpcWireStateEncryptionKey();
+  assert.deepEqual(await decryptObject(storedKey, password), { key: temporaryKey });
+  mpcService._wireStateEncryptionPassword = '';
+  mpcService._wireStateEncryptionKeyPersisted = false;
+  assert.deepEqual((await stateStore.load({
+    sessionId: 'session-password-bound',
+    protocol: 'sign',
+    senderIndex: 0,
+    requestId: 'request-password-bound',
+    password
+  })).snapshot, { protocol: 'sign', seedHex: 'restart-recovery-seed' });
+});
+
+test('wire snapshots are not written while the wallet is locked without a cached encryption key', async () => {
+  mpcService._wireStateEncryptionPassword = '';
+  mpcService._wireStateEncryptionKeyPersisted = false;
+  const stateStore = mpcService._createWireStateStore({ protocol: 'sign', senderIndex: 0 });
+
+  await assert.rejects(stateStore.save({
+    sessionId: 'session-locked-snapshot',
+    snapshot: { seedHex: 'must-not-become-unrecoverable' }
+  }), /MPC_WIRE_STATE_PASSWORD_REQUIRED/);
+  assert.equal(await getMpcWireState({
+    sessionId: 'session-locked-snapshot', protocol: 'sign', participantIndex: 0
+  }), null);
+});
+
+test('wire state never replaces a password-wrapped key with an unwrapped temporary key', async () => {
+  const password = 'mpc-wire-state-existing-key-password';
+  await mpcService._ensureWireStateEncryptionKey(password);
+  mpcService._wireStateEncryptionPassword = '';
+  mpcService._wireStateEncryptionKeyPersisted = false;
+  const stateStore = mpcService._createWireStateStore({ protocol: 'keygen', senderIndex: 0 });
+
+  await assert.rejects(stateStore.save({
+    sessionId: 'session-requires-unlock',
+    snapshot: { seedHex: 'do-not-encrypt-with-unknown-key' }
+  }), /MPC_WIRE_STATE_PASSWORD_REQUIRED/);
+  assert.equal(await getMpcWireState({
+    sessionId: 'session-requires-unlock', protocol: 'keygen', participantIndex: 0
+  }), null);
+});
+
+test('wire-state encryption key initialization shares one key across concurrent unlock work', async () => {
+  mpcService._wireStateEncryptionPassword = '';
+  const keys = await Promise.all(Array.from({ length: 8 }, () =>
+    mpcService._ensureWireStateEncryptionKey('concurrent-password')));
+
+  assert.ok(keys.every(key => key === keys[0]));
+  const stored = await getMpcWireStateEncryptionKey();
+  assert.deepEqual(await decryptObject(stored, 'concurrent-password'), { key: keys[0] });
+});
+
+test('a wrong wallet password cannot unlock the wire-state key or leave MPC marked unlocked', async () => {
+  const originalEnsureDeviceKeys = mpcService.ensureDeviceKeys;
+  const originalMigrateSnapshots = mpcService._migrateLegacyWireSnapshots;
+  mpcService._wireStateEncryptionPassword = '';
+  await mpcService._ensureWireStateEncryptionKey('correct-wallet-password');
+  mpcService._wireStateEncryptionPassword = '';
+  mpcService.ensureDeviceKeys = async () => ({});
+  mpcService._migrateLegacyWireSnapshots = async () => {};
+
+  try {
+    await assert.rejects(mpcService.onUnlocked('wrong-wallet-password'), /MPC_WIRE_STATE_KEY_PASSWORD_MISMATCH/);
+    assert.equal(mpcService._isUnlocked, false);
+    assert.equal(mpcService._wireStateEncryptionPassword, '');
+  } finally {
+    mpcService.ensureDeviceKeys = originalEnsureDeviceKeys;
+    mpcService._migrateLegacyWireSnapshots = originalMigrateSnapshots;
+  }
+});
+
+test('password rotation stages device keys and snapshot key for one atomic storage write', async () => {
+  const oldPassword = 'mpc-old-wallet-password';
+  const newPassword = 'mpc-new-wallet-password';
+  const deviceId = 'mpc-device-password-rotation';
+  const signingJwk = { kty: 'test-signing', d: 'signing-private-material' };
+  const e2eJwk = { kty: 'test-e2e', d: 'e2e-private-material' };
+  const wireKey = await mpcService._ensureWireStateEncryptionKey(oldPassword);
+  await setMpcDeviceId(deviceId);
+  mpcService._deviceId = deviceId;
+  await saveMpcDeviceKey({
+    id: deviceId,
+    signingPublicKey: 'ed25519:test',
+    e2ePublicKey: 'x25519:test',
+    encryptedSigningPrivateKey: await encryptObject(signingJwk, oldPassword),
+    encryptedE2ePrivateKey: await encryptObject(e2eJwk, oldPassword),
+    createdAt: '1',
+    updatedAt: '1'
+  });
+
+  const oldDeviceRecord = await getMpcDeviceKey(deviceId);
+  const oldWireRecord = await getMpcWireStateEncryptionKey();
+  const prepared = await mpcService.preparePasswordChange(oldPassword, newPassword);
+  const stagedDeviceRecord = prepared.storageItems[MpcStorageKeys.MPC_DEVICE_KEYS][deviceId];
+  const stagedWireKey = prepared.storageItems[MpcStorageKeys.MPC_WIRE_STATE_ENCRYPTION_KEY];
+
+  assert.equal(prepared.updated, true);
+  assert.deepEqual(await getMpcDeviceKey(deviceId), oldDeviceRecord);
+  assert.deepEqual(await getMpcWireStateEncryptionKey(), oldWireRecord);
+  assert.deepEqual(await decryptObject(stagedDeviceRecord.encryptedSigningPrivateKey, newPassword), signingJwk);
+  assert.deepEqual(await decryptObject(stagedDeviceRecord.encryptedE2ePrivateKey, newPassword), e2eJwk);
+  assert.deepEqual(await decryptObject(stagedWireKey, newPassword), { key: wireKey });
+
+  await setStorage(prepared.storageItems);
+  mpcService.completePasswordChange(prepared);
+  mpcService._wireStateEncryptionPassword = '';
+  assert.equal(await mpcService._ensureWireStateEncryptionKey(newPassword), wireKey);
+  mpcService._wireStateEncryptionPassword = '';
+  await assert.rejects(mpcService._ensureWireStateEncryptionKey(oldPassword), /MPC_WIRE_STATE_KEY_PASSWORD_MISMATCH/);
+  assert.deepEqual((await getMpcDeviceKeys())[deviceId], stagedDeviceRecord);
+});
+
+test('event streams reconnect with the last cursor while unlocked and stop reconnecting on lock', async () => {
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalCoordinator = mpcService._coordinator;
+  const originalEnsure = mpcService._ensureCoordinatorToken;
+  const opened = [];
+  const timers = [];
+  globalThis.setTimeout = (callback, delay) => {
+    const timer = { callback, delay, unref() {} };
+    timers.push(timer);
+    return timer;
+  };
+  mpcService._isUnlocked = true;
+  mpcService._streamCursors.set('stream-resume', 'event-cursor-9');
+  mpcService._ensureCoordinatorToken = async () => ({ token: 'token' });
+  mpcService._coordinator = {
+    setEndpoint() {},
+    openSessionStream: async (_sessionId, options) => {
+      opened.push(options);
+      return { close() {} };
+    }
+  };
+  try {
+    await mpcService.startEventStream('stream-resume');
+    const firstStream = mpcService._streams.get('stream-resume');
+    assert.equal(opened[0].cursor, 'event-cursor-9');
+    mpcService._streams.delete('stream-resume');
+    firstStream.close();
+    mpcService._scheduleStreamReconnect('stream-resume');
+    assert.equal(timers[0].delay, 1000);
+    timers[0].callback();
+    await new Promise(resolve => originalSetTimeout(resolve, 0));
+    assert.equal(opened.length, 2);
+    assert.equal(opened[1].cursor, 'event-cursor-9');
+
+    await mpcService.onLocked();
+    mpcService._scheduleStreamReconnect('stream-resume');
+    assert.equal(timers.length, 1);
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+    mpcService._coordinator = originalCoordinator;
+    mpcService._ensureCoordinatorToken = originalEnsure;
+    await mpcService.onLocked();
+  }
+});
+
+test('cold signing resumes the same transcript and retries the saved outbound message after a lost acknowledgement', async () => {
+  const input = {
+    sessionId: 'session-resume', requestId: 'sign-resume', senderIndex: 1, parties: [0, 1],
+    payload: { message: 'resume me' }, keyShareRef: { shareVersion: 2, keyVersion: 1 },
+    password: 'resumption-wallet-password'
+  };
+  const messages = [];
+  let starts = 0;
+  let record;
+  const engine = {
+    startSign: async () => {
+      starts++;
+      return { ...input, outgoing: [{ payload: { Round1a: 'first' } }] };
+    },
+    getOutgoingMessages: async ({ state }) => state.outgoing.splice(0),
+  };
+  const adapter = () => new MpcTssStateMachineAdapter({
+    engine, protocol: 'sign', senderIndex: 1, requestId: input.requestId,
+    stateStore: {
+      load: async options => {
+        assert.equal(options.password, input.password);
+        return structuredClone(record);
+      },
+      save: async next => {
+        assert.equal(next.password, input.password);
+        record = structuredClone(next);
+      }
+    },
+    transport: { sendWireMessage: async message => {
+      assert.equal(record.snapshot.pendingSignMessages.length, 1);
+      messages.push(message);
+      if (messages.length === 1) throw new Error('connection closed');
+    } }
+  });
+  await assert.rejects(adapter().startSign(input), /connection closed/);
+  for (const changed of [{ payload: { message: 'changed' } }, { parties: [1, 0] }, { keyShareRef: { shareVersion: 3 } }]) {
+    await assert.rejects(adapter().startSign({ ...input, ...changed }), /MPC_SIGNING_SNAPSHOT_MISMATCH/);
+  }
+  await adapter().startSign(input);
+  await adapter().startSign(input);
+  assert.equal(starts, 1);
+  assert.equal(messages.length, 2);
+  assert.deepEqual(messages[0], messages[1]);
+  assert.deepEqual(record.snapshot.pendingSignMessages, []);
 });
 
 test('tickWireSession polls wire messages, advances adapter, and stores sequence cursor', async () => {
@@ -1180,6 +1453,112 @@ test('processPendingWireSignRequests starts and ticks local pending sign request
   }
 });
 
+test('processPendingWireSignRequests keeps an incomplete unlocked request on a request-scoped pump', async () => {
+  const participants = [
+    '0x1111111111111111111111111111111111111111',
+    '0x2222222222222222222222222222222222222222'
+  ];
+  await saveMpcSession({
+    id: 'session-process-sign-pump',
+    type: 'keygen',
+    walletId: 'mpc-wallet-process-sign-pump',
+    status: 'active',
+    threshold: 2,
+    participants,
+    keyVersion: 1,
+    shareVersion: 1
+  });
+  await saveMpcWallet({
+    id: 'mpc-wallet-process-sign-pump',
+    type: 'mpc',
+    status: 'active',
+    keygenSessionId: 'session-process-sign-pump',
+    threshold: 2,
+    participants,
+    keyVersion: 1,
+    shareVersion: 1
+  });
+  await saveMpcKeyShare({
+    id: 'mpc-wallet-process-sign-pump:0x2222222222222222222222222222222222222222:1',
+    walletId: 'mpc-wallet-process-sign-pump',
+    sessionId: 'session-process-sign-pump',
+    participantId: participants[1],
+    participantIndex: 1,
+    completeKeyShare: { complete: 'pump-share' },
+    keyVersion: 1,
+    shareVersion: 1
+  });
+  await saveMpcSignRequest({
+    id: 'sign-request-process-pump',
+    walletId: 'mpc-wallet-process-sign-pump',
+    sessionId: 'session-process-sign-pump',
+    status: 'pending',
+    payload: { messageHex: '0x68656c6c6f' },
+    keyVersion: 1,
+    shareVersion: 1
+  });
+
+  const originalStartWireSession = mpcService.startWireSession;
+  const originalTickWireSession = mpcService.tickWireSession;
+  const originalStartPump = mpcService._startWireSessionPump;
+  const started = [];
+  mpcService.startWireSession = async () => ({ started: true });
+  mpcService.tickWireSession = async () => ({
+    messages: [],
+    outputs: [],
+    result: { status: 'waiting' },
+    handledResult: null
+  });
+  mpcService._startWireSessionPump = (options) => {
+    started.push(options);
+    return { started: true };
+  };
+
+  try {
+    const result = await mpcService.processPendingWireSignRequests({
+      syncRemote: false,
+      participantId: participants[1],
+      password: 'unlock-password'
+    });
+
+    assert.equal(result.count, 1);
+    assert.equal(result.processed[0].status, 'pending');
+    assert.equal(started.length, 1);
+    assert.equal(started[0].sessionId, 'session-process-sign-pump');
+    assert.equal(started[0].protocol, 'sign');
+    assert.equal(started[0].requestId, 'sign-request-process-pump');
+    assert.equal(started[0].recipientIndex, 1);
+    assert.equal(started[0].password, undefined);
+  } finally {
+    mpcService.startWireSession = originalStartWireSession;
+    mpcService.tickWireSession = originalTickWireSession;
+    mpcService._startWireSessionPump = originalStartPump;
+  }
+});
+
+test('a completed sign request stops its pump without submitting another completion', async (t) => {
+  const sessionId = 'session-concurrent-pumps';
+  const requests = ['pending-local', 'already-completed'];
+  const ticks = [];
+  t.mock.method(mpcService, 'tickWireSession', async ({ requestId }) => {
+    ticks.push(requestId);
+    return { result: { status: 'completed' } };
+  });
+  for (const requestId of requests) {
+    await saveMpcSignRequest({ id: requestId, status: requestId === 'pending-local' ? 'pending' : 'completed' });
+    const pump = mpcService._startWireSessionPump({
+      sessionId, protocol: 'sign', recipientIndex: 0, requestId, intervalMs: 1
+    });
+    assert.equal(pump.started, true);
+  }
+  const deadline = Date.now() + 2000;
+  while (mpcService._wireSessionPumps.size && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.equal(mpcService._wireSessionPumps.size, 0);
+  assert.deepEqual(ticks, ['pending-local']);
+});
+
 test('processPendingWireSignRequests continues bounded ticks while wire messages make progress', async () => {
   await saveMpcSession({
     id: 'session-process-sign-loop',
@@ -1262,6 +1641,7 @@ test('processPendingWireSignRequests continues bounded ticks while wire messages
           envelope: createMpcWireMessage({
             sessionId: 'session-process-sign-loop',
             protocol: 'sign',
+            requestId: 'sign-request-process-loop',
             senderIndex: 0,
             audience: { 'one-party': { recipient_index: 1 } },
             payload: { Round1: { from: 0 } },
@@ -1327,6 +1707,7 @@ test('processPendingWireSignRequests continues bounded ticks while wire messages
 });
 
 test('stream wire message event ticks matching cggmp24 protocol session', async () => {
+  await saveMpcSignRequest({ id: 'sign-42', sessionId: 'session-stream-sign', status: 'pending' });
   const originalTickWireSession = mpcService.tickWireSession;
   const ticks = [];
   mpcService.tickWireSession = async (options) => {

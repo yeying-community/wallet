@@ -174,6 +174,8 @@ export {
   getMpcWireState,
   saveMpcWireState,
   deleteMpcWireState,
+  getMpcWireStateEncryptionKey,
+  setMpcWireStateEncryptionKey,
   getMpcWireStateList,
   getMpcSignRequests,
   getMpcSignRequest,

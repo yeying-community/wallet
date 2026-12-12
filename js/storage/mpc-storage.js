@@ -5,6 +5,7 @@
 
 import { MpcStorageKeys } from './storage-keys.js';
 import {
+  getStorage,
   getMap,
   setMapItem,
   getMapItem,
@@ -310,14 +311,30 @@ export async function getMpcWireStates() {
   }
 }
 
+export async function getMpcWireStateEncryptionKey() {
+  try {
+    const records = await getStorage(MpcStorageKeys.MPC_WIRE_STATE_ENCRYPTION_KEY);
+    return records[MpcStorageKeys.MPC_WIRE_STATE_ENCRYPTION_KEY] || null;
+  } catch (error) {
+    logError('mpc-storage-get-wire-state-encryption-key', error);
+    throw error;
+  }
+}
+
+export async function setMpcWireStateEncryptionKey(record) {
+  await setValue(MpcStorageKeys.MPC_WIRE_STATE_ENCRYPTION_KEY, record || null);
+}
+
 export async function getMpcWireState(keyOrInput) {
   try {
     const key = typeof keyOrInput === 'string' ? keyOrInput : buildWireStateStorageKey(keyOrInput);
     if (!key) return null;
-    return await getMapItem(MpcStorageKeys.MPC_WIRE_STATES, key);
+    // A failed read must not look like a new round to the signing engine.
+    const records = await getStorage(MpcStorageKeys.MPC_WIRE_STATES);
+    return records[MpcStorageKeys.MPC_WIRE_STATES]?.[key] || null;
   } catch (error) {
     logError('mpc-storage-get-wire-state', error);
-    return null;
+    throw error;
   }
 }
 

@@ -1,4 +1,5 @@
 import { ethers } from '../../lib/ethers-6.16.esm.min.js';
+import { canonicalize } from '../common/identity/identity-document.js';
 
 // Each participant derives the EVM digest from the request it received.
 function signingDigest(payload) {
@@ -96,12 +97,21 @@ function isRemoteAuxInfoState(state) {
   return Boolean(state?.remoteAuxInfo && state?.protocol === 'aux-info');
 }
 
+function engineSessionKey(sessionId, state = {}) {
+  return JSON.stringify([
+    String(sessionId || state?.sessionId || '').trim(),
+    String(state?.protocol || '').trim(),
+    String(state?.requestId || '').trim()
+  ]);
+}
+
 export class Cggmp24WasmEngine {
   constructor({ wasm, auxInfoDelegate = null, allowBlockingAuxInfo = false } = {}) {
     this._wasm = wasm || null;
     this._auxInfoDelegate = auxInfoDelegate || null;
     this._allowBlockingAuxInfo = Boolean(allowBlockingAuxInfo);
     this._sessions = new Map();
+    this._latestSessionKey = new Map();
   }
 
   isLoaded() {
@@ -196,7 +206,7 @@ export class Cggmp24WasmEngine {
       processedMessages: [],
       wasmSession
     };
-    this._sessions.set(normalizedSessionId, state);
+    this._rememberSession(state);
     await this.advance({ sessionId: normalizedSessionId, state, maxSteps });
     return state;
   }
@@ -248,7 +258,7 @@ export class Cggmp24WasmEngine {
       processedMessages: [],
       wasmSession
     };
-    this._sessions.set(normalizedSessionId, state);
+    this._rememberSession(state);
     await this.advance({ sessionId: normalizedSessionId, state, maxSteps });
     return state;
   }
@@ -326,7 +336,7 @@ export class Cggmp24WasmEngine {
       processedMessages: [],
       wasmSession
     };
-    this._sessions.set(normalizedSessionId, state);
+    this._rememberSession(state);
     await this.advance({ sessionId: normalizedSessionId, state, maxSteps });
     return state;
   }
@@ -349,6 +359,13 @@ export class Cggmp24WasmEngine {
       if (wireMessage.audience !== 'all-parties') {
         wireMessage.audience['one-party'].recipient_index = sessionState.parties.indexOf(wireMessage.audience['one-party'].recipient_index);
       }
+      // A restart can repeat a fetch, or retry an accepted send with a new coordinator sequence.
+      // Compare the protocol input in signing-subset indices, just as it was saved for replay.
+      const duplicate = sessionState.processedMessages.some(previous =>
+        previous.sender_index === wireMessage.sender_index
+        && canonicalize(previous.audience) === canonicalize(wireMessage.audience)
+        && canonicalize(previous.payload) === canonicalize(wireMessage.payload));
+      if (duplicate) return sessionState;
     }
     sessionState.wasmSession.receiveWireMessageJson(stringifyJson(wireMessage));
     sessionState.processedMessages = Array.isArray(sessionState.processedMessages)
@@ -506,7 +523,7 @@ export class Cggmp24WasmEngine {
       throw new Error('MPC_CGGMP24_STATE_SEEDED_SESSION_REQUIRED');
     }
     const state = this._createStateFromSnapshot(snapshot);
-    this._sessions.set(state.sessionId, state);
+    this._rememberSession(state);
 
     await this.advance({ sessionId: state.sessionId, state });
     state.wasmSession.drainOutgoingJson();
@@ -529,11 +546,34 @@ export class Cggmp24WasmEngine {
     if (!normalizedSessionId) {
       throw new Error('MPC_SESSION_ID_REQUIRED');
     }
-    const sessionState = state?.wasmSession ? state : this._sessions.get(normalizedSessionId);
+    const keyedState = this._sessions.get(engineSessionKey(normalizedSessionId, state));
+    const sessionState = state?.wasmSession
+      ? state
+      : (keyedState || this._sessions.get(this._latestSessionKey.get(normalizedSessionId)));
     if (!sessionState?.wasmSession) {
       throw new Error('MPC_TSS_SESSION_NOT_STARTED');
     }
     return sessionState;
+  }
+
+  _rememberSession(state) {
+    const key = engineSessionKey(state?.sessionId, state);
+    this._sessions.set(key, state);
+    this._latestSessionKey.set(String(state?.sessionId || '').trim(), key);
+    return state;
+  }
+
+  clearSession(sessionId, { protocol = '', requestId = '' } = {}) {
+    const normalizedSessionId = String(sessionId || '').trim();
+    for (const [key, state] of this._sessions) {
+      if (String(state?.sessionId || '').trim() !== normalizedSessionId) continue;
+      if (protocol && state.protocol !== protocol) continue;
+      if (requestId && state.requestId !== requestId) continue;
+      this._sessions.delete(key);
+      if (this._latestSessionKey.get(normalizedSessionId) === key) {
+        this._latestSessionKey.delete(normalizedSessionId);
+      }
+    }
   }
 
   _createStateFromSnapshot(snapshot) {

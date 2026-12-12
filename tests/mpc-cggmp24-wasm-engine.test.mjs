@@ -644,6 +644,7 @@ test('Cggmp24WasmEngine drives signing sessions through the TSS adapter contract
   const signer = new ethers.Wallet('0x' + '01'.repeat(32));
   const digest = ethers.hashMessage('threshold signature');
   const signature = signer.signingKey.sign(digest);
+  let received = 0;
   class FakeSigningSession {
     constructor(sessionId, requestId, senderIndex, partiesJson, keyShareJson, messageHex) {
       this.sessionId = sessionId;
@@ -672,6 +673,7 @@ test('Cggmp24WasmEngine drives signing sessions through the TSS adapter contract
     }
 
     receiveWireMessageJson(json) {
+      received++;
       this.seenMessage = JSON.parse(json);
       return JSON.stringify({
         status: 'running',
@@ -742,19 +744,20 @@ test('Cggmp24WasmEngine drives signing sessions through the TSS adapter contract
     requestId: 'request-1',
   });
 
-  await adapter.receiveMessage({
-    sessionId: 'session-sign',
-    message: {
-      protocol_version: 1,
-      engine: 'cggmp24',
-      session_id: 'session-sign',
-      protocol: 'sign',
-      sequence: 2,
-      sender_index: 0,
-      audience: 'all-parties',
-      payload: { Round1a: { from: 0 } },
-    },
-  });
+  const roundMessage = {
+    protocol_version: 1,
+    engine: 'cggmp24',
+    session_id: 'session-sign',
+    protocol: 'sign',
+    request_id: 'request-1',
+    sequence: 2,
+    sender_index: 0,
+    audience: 'all-parties',
+    payload: { Round1a: { from: 0 } },
+  };
+  await adapter.receiveMessage({ sessionId: 'session-sign', message: roundMessage });
+  await adapter.receiveMessage({ sessionId: 'session-sign', message: { ...roundMessage, sequence: 6 } });
+  assert.equal(received, 1);
 
   assert.deepEqual(await adapter.getResult({ sessionId: 'session-sign' }), {
     status: 'completed',

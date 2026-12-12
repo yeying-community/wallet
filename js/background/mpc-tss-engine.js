@@ -7,6 +7,7 @@
  */
 
 import { createMpcWireMessage, parseMpcWireMessage } from './mpc-wire-protocol.js';
+import { canonicalize } from '../common/identity/identity-document.js';
 
 function requireFunction(target, name) {
   if (!target || typeof target[name] !== 'function') {
@@ -33,7 +34,18 @@ export class MpcTssStateMachineAdapter {
   async startSign({ sessionId, requestId = '', senderIndex, parties, payload, keyShareRef, maxSteps, password } = {}) {
     if (this._signStart) return await this._signStart;
     const current = this._sessions.get(sessionId);
-    if (current?.protocol === 'sign' && current.requestId === requestId) return { sent: [], messages: [] };
+    if (current?.protocol === 'sign' && current.requestId === requestId) {
+      if (current.senderIndex !== senderIndex
+          || canonicalize(current.parties) !== canonicalize(parties)
+          || canonicalize(current.payload) !== canonicalize(payload)
+          || current.keyShareRef?.keyVersion !== keyShareRef?.keyVersion
+          || current.keyShareRef?.shareVersion !== keyShareRef?.shareVersion
+          || canonicalize(current.keyShareRef?.completeKeyShare)
+            !== canonicalize(keyShareRef?.completeKeyShare)) {
+        throw new Error('MPC_SIGNING_SNAPSHOT_MISMATCH');
+      }
+      return { sent: [], messages: [] };
+    }
     this._signStart = this._startSign({ sessionId, requestId, senderIndex, parties, payload, keyShareRef, maxSteps, password });
     try {
       return await this._signStart;
@@ -43,6 +55,21 @@ export class MpcTssStateMachineAdapter {
   }
 
   async _startSign({ sessionId, requestId, senderIndex, parties, payload, keyShareRef, maxSteps, password }) {
+    if (this._protocol === 'sign' && this._requestId) {
+      const restored = await this._getSessionState(sessionId, snapshot => {
+        if (snapshot.protocol !== 'sign' || snapshot.sessionId !== sessionId
+            || snapshot.requestId !== requestId || snapshot.senderIndex !== senderIndex
+            || canonicalize(snapshot.parties) !== canonicalize(parties)
+            || canonicalize(snapshot.payload) !== canonicalize(payload)
+            || snapshot.keyShareRef?.shareVersion !== keyShareRef?.shareVersion
+            || snapshot.keyShareRef?.keyVersion !== keyShareRef?.keyVersion) {
+          throw new Error('MPC_SIGNING_SNAPSHOT_MISMATCH');
+        }
+      }, password);
+      if (restored) {
+        return await this._flushOutgoing({ sessionId, state: restored, transportOptions: { password } });
+      }
+    }
     const startSign = requireFunction(this._engine, 'startSign');
     const state = await startSign({
       sessionId,
@@ -114,11 +141,12 @@ export class MpcTssStateMachineAdapter {
   }
 
   async receiveMessage({ sessionId, message, maxSteps, password } = {}) {
+    if (this._signStart) await this._signStart;
     const normalizedSessionId = String(sessionId || '').trim();
     if (!normalizedSessionId) {
       throw new Error('MPC_SESSION_ID_REQUIRED');
     }
-    const state = await this._getSessionState(normalizedSessionId);
+    const state = await this._getSessionState(normalizedSessionId, undefined, password);
     if (!state) {
       throw new Error('MPC_TSS_SESSION_NOT_STARTED');
     }
@@ -129,28 +157,35 @@ export class MpcTssStateMachineAdapter {
       state,
       message: wireMessage
     });
-    await this._setSessionState(normalizedSessionId, nextState || state);
+    if (state.protocol === 'sign') {
+      return await this._advanceState(normalizedSessionId, nextState || state, maxSteps, password);
+    }
+    await this._setSessionState(normalizedSessionId, nextState || state, password);
     return await this.advance({ sessionId: normalizedSessionId, maxSteps, password });
   }
 
   async advance({ sessionId, maxSteps, password } = {}) {
+    if (this._signStart) await this._signStart;
     const normalizedSessionId = String(sessionId || '').trim();
     if (!normalizedSessionId) {
       throw new Error('MPC_SESSION_ID_REQUIRED');
     }
-    const state = await this._getSessionState(normalizedSessionId);
+    const state = await this._getSessionState(normalizedSessionId, undefined, password);
     if (!state) {
       throw new Error('MPC_TSS_SESSION_NOT_STARTED');
     }
-    const advance = requireFunction(this._engine, 'advance');
-    const nextState = await advance({ sessionId: normalizedSessionId, state, maxSteps });
-    await this._setSessionState(normalizedSessionId, nextState || state);
-    return await this._flushOutgoing({ sessionId: normalizedSessionId, state: nextState || state, transportOptions: { password } });
+    return await this._advanceState(normalizedSessionId, state, maxSteps, password);
   }
 
-  async getResult({ sessionId } = {}) {
+  async _advanceState(sessionId, state, maxSteps, password) {
+    const advance = requireFunction(this._engine, 'advance');
+    const nextState = await advance({ sessionId, state, maxSteps });
+    return await this._flushOutgoing({ sessionId, state: nextState || state, transportOptions: { password } });
+  }
+
+  async getResult({ sessionId, password } = {}) {
     const normalizedSessionId = String(sessionId || '').trim();
-    const state = await this._getSessionState(normalizedSessionId);
+    const state = await this._getSessionState(normalizedSessionId, undefined, password);
     if (!state) {
       throw new Error('MPC_TSS_SESSION_NOT_STARTED');
     }
@@ -169,15 +204,17 @@ export class MpcTssStateMachineAdapter {
       senderIndex,
       requestId: state?.requestId || this._requestId || ''
     };
-    await this._setSessionState(normalizedSessionId, nextState);
     return await this._flushOutgoing({ sessionId: normalizedSessionId, state: nextState, transportOptions });
   }
 
-  async _getSessionState(sessionId) {
+  async _getSessionState(sessionId, validateSnapshot, password) {
     const normalizedSessionId = String(sessionId || '').trim();
     if (!normalizedSessionId) return null;
     const cached = this._sessions.get(normalizedSessionId);
     if (cached) return cached;
+    // An SSE tick can race unlock. Bind the transcript to the current request
+    // in startSign before accepting the next signing message.
+    if (this._protocol === 'sign' && this._requestId && !validateSnapshot) return null;
     if (!this._stateStore || typeof this._stateStore.load !== 'function') {
       return null;
     }
@@ -185,10 +222,12 @@ export class MpcTssStateMachineAdapter {
       sessionId: normalizedSessionId,
       protocol: this._protocol,
       senderIndex: this._senderIndex,
-      requestId: this._requestId
+      requestId: this._requestId,
+      password
     });
     const snapshot = record?.snapshot;
     if (!snapshot) return null;
+    validateSnapshot?.(snapshot);
     if (snapshot.persistable === false) {
       throw new Error(snapshot.reason || 'MPC_TSS_STATE_NOT_PERSISTABLE');
     }
@@ -199,10 +238,22 @@ export class MpcTssStateMachineAdapter {
       throw new Error('MPC_TSS_STATE_RESTORE_UNSUPPORTED');
     }
     this._sessions.set(normalizedSessionId, state);
+    if (record?.legacyPlaintext) {
+      await this._setSessionState(normalizedSessionId, state, password);
+    }
     return state;
   }
 
-  async _setSessionState(sessionId, state) {
+  async clearSession(sessionId) {
+    const normalizedSessionId = String(sessionId || '').trim();
+    this._sessions.delete(normalizedSessionId);
+    await this._engine?.clearSession?.(normalizedSessionId, {
+      protocol: this._protocol,
+      requestId: this._requestId
+    });
+  }
+
+  async _setSessionState(sessionId, state, password) {
     const normalizedSessionId = String(sessionId || '').trim();
     if (!normalizedSessionId) {
       throw new Error('MPC_SESSION_ID_REQUIRED');
@@ -217,7 +268,8 @@ export class MpcTssStateMachineAdapter {
       protocol: state?.protocol || this._protocol,
       senderIndex: state?.senderIndex ?? this._senderIndex,
       requestId: state?.requestId || this._requestId,
-      snapshot
+      snapshot,
+      password
     });
   }
 
@@ -241,9 +293,17 @@ export class MpcTssStateMachineAdapter {
   }
 
   async _flushOutgoing({ sessionId, state, transportOptions = {} }) {
+    const checkpointSigning = state.protocol === 'sign' && Boolean(this._stateStore);
+    if (!checkpointSigning) await this._setSessionState(sessionId, state, transportOptions.password);
     const getOutgoingMessages = requireFunction(this._engine, 'getOutgoingMessages');
     const outgoing = await getOutgoingMessages({ sessionId, state });
-    const messages = Array.isArray(outgoing) ? outgoing : [];
+    let messages = Array.isArray(outgoing) ? outgoing : [];
+    if (checkpointSigning) {
+      // Save inputs and their resulting outputs together, before publishing any output.
+      messages = [...(state.pendingSignMessages || []), ...messages];
+      state.pendingSignMessages = messages;
+      await this._setSessionState(sessionId, state, transportOptions.password);
+    }
     const sent = [];
     for (const item of messages) {
       const audience = item.audience || (
@@ -279,6 +339,10 @@ export class MpcTssStateMachineAdapter {
       } else {
         sent.push({ message: wireMessage });
       }
+    }
+    if (checkpointSigning && messages.length) {
+      state.pendingSignMessages = [];
+      await this._setSessionState(sessionId, state, transportOptions.password);
     }
     return { state, messages: sent };
   }

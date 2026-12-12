@@ -64,6 +64,9 @@ const {
 
 test.beforeEach(async () => {
   await chrome.storage.local.clear();
+  mpcService._wireStateEncryptionPassword = 'mpc-session-sync-test-wire-key';
+  mpcService._wireStateEncryptionKeyPersisted = true;
+  mpcService._wireStateEncryptionKeyPromise = null;
   state.keyring = null;
   for (const pump of mpcService._wireSessionPumps.values()) {
     pump.stop?.();
@@ -957,6 +960,96 @@ test('MPC 钱包签名准备会重启旧版本遗留的 running aux-info 状态'
   }
 });
 
+test('MPC 钱包签名准备允许从 Aux-info 超时状态重试', async () => {
+  await saveMpcWallet({
+    id: 'mpc-wallet-prepare-timeout',
+    name: 'mpc-prepare-timeout',
+    type: 'mpc',
+    status: 'keygen_completed',
+    address: '0xfd608b60f57f1cade5006faaca5f8df812a0e093',
+    keygenSessionId: 'session-prepare-timeout',
+    threshold: 2,
+    participants: [
+      '0x084A6171f6eCf0A4C8fA1C88ce53Cf725a23E630',
+      '0x5c7bf91C493126314bb821C123Dee889FFCa3932',
+    ],
+    auxInfoStatus: 'failed',
+    auxInfoGeneration: 1,
+    auxInfoFailedAt: 1000,
+    signingStatus: 'unavailable',
+    signingUnavailableReason: 'MPC_AUX_INFO_IDLE_TIMEOUT',
+    completeKeyShareStatus: 'missing',
+    createdAt: 1000,
+    updatedAt: 1000,
+  });
+  await saveMpcSession({
+    id: 'session-prepare-timeout',
+    walletId: 'mpc-wallet-prepare-timeout',
+    name: 'mpc-prepare-timeout',
+    type: 'keygen',
+    status: 'keygen_completed',
+    auxInfoStatus: 'failed',
+    auxInfoGeneration: 1,
+    auxInfoFailedAt: 1000,
+    participants: [
+      '0x084A6171f6eCf0A4C8fA1C88ce53Cf725a23E630',
+      '0x5c7bf91C493126314bb821C123Dee889FFCa3932',
+    ],
+    threshold: 2,
+    result: {
+      address: '0xfd608b60f57f1cade5006faaca5f8df812a0e093',
+      signingUnavailableReason: 'MPC_AUX_INFO_IDLE_TIMEOUT'
+    },
+    createdAt: 1000,
+    updatedAt: 1000,
+  });
+  await saveMpcKeyShare({
+    id: 'mpc-wallet-prepare-timeout:0x5c7bf91C493126314bb821C123Dee889FFCa3932:1',
+    walletId: 'mpc-wallet-prepare-timeout',
+    sessionId: 'session-prepare-timeout',
+    participantId: '0x5c7bf91C493126314bb821C123Dee889FFCa3932',
+    participantIndex: 1,
+    share: { secret: 'local-share' },
+    auxInfoStatus: 'failed',
+    auxInfoGeneration: 1,
+    completeKeyShareStatus: 'missing',
+    signingStatus: 'unavailable',
+    signingUnavailableReason: 'MPC_AUX_INFO_IDLE_TIMEOUT',
+    shareVersion: 1,
+    keyVersion: 1,
+  });
+
+  const originalStartWireSession = mpcService.startWireSession;
+  const originalStartWireSessionPump = mpcService._startWireSessionPump;
+  let startedInput = null;
+  let pumpInput = null;
+  mpcService.startWireSession = async (input) => {
+    startedInput = input;
+    return { started: true };
+  };
+  mpcService._startWireSessionPump = (input) => {
+    pumpInput = input;
+    return { started: true };
+  };
+
+  try {
+    const result = await handleMpcPrepareWalletSigning({ walletId: 'mpc-wallet-prepare-timeout' });
+
+    assert.equal(result.success, true);
+    assert.equal(result.action, 'started');
+    assert.equal(result.started, true);
+    assert.equal(startedInput.protocol, 'aux-info');
+    assert.equal(startedInput.requestId, 'aux-info:v3:session-prepare-timeout:1:1:2');
+    assert.equal(pumpInput.requestId, 'aux-info:v3:session-prepare-timeout:1:1:2');
+    const session = await getMpcSession('session-prepare-timeout');
+    assert.equal(session.auxInfoStatus, 'running');
+    assert.equal(session.auxInfoGeneration, 2);
+  } finally {
+    mpcService.startWireSession = originalStartWireSession;
+    mpcService._startWireSessionPump = originalStartWireSessionPump;
+  }
+});
+
 test('session 数字字段缺失时不会把本地值误同步为 0', async () => {
   await saveMpcWallet({
     id: 'mpc-wallet-1',
@@ -1275,7 +1368,10 @@ test('接受邀请在本地钱包保存后启动 ready keygen', async () => {
   const originalStartKeygenSession = mpcService.startKeygenSession;
   const originalMarkInviteRead = mpcService.markInviteRead;
   let startedAfterWalletSave = false;
-  mpcService.joinSession = async () => ({
+  let joinedAfterWalletSave = false;
+  mpcService.joinSession = async () => {
+    joinedAfterWalletSave = Boolean(await getMpcWallet('mpc-wallet-ready'));
+    return ({
     session: {
       id: 'session-ready',
       name: 'mpc10',
@@ -1290,6 +1386,7 @@ test('接受邀请在本地钱包保存后启动 ready keygen', async () => {
     },
     response: {},
   });
+  };
   mpcService.startEventStream = async () => ({ started: true });
   mpcService.syncWalletFromSession = async () => null;
   mpcService.startKeygenSession = async ({ sessionId }) => {
@@ -1318,6 +1415,7 @@ test('接受邀请在本地钱包保存后启动 ready keygen', async () => {
     });
 
     assert.equal(result.success, true);
+    assert.equal(joinedAfterWalletSave, true);
     assert.equal(startedAfterWalletSave, true);
   } finally {
     mpcService.joinSession = originalJoinSession;
