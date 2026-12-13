@@ -100,7 +100,7 @@ export class MpcWireSessionRunner {
         continue;
       }
       const messageRequestId = getMessageRequestId(message);
-      if (this.requestId && (this.protocol === 'aux-info' || messageRequestId) && messageRequestId !== this.requestId) {
+      if (this.requestId && messageRequestId !== this.requestId) {
         skippedMessages.push(message);
         continue;
       }

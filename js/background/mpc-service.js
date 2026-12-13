@@ -11,6 +11,7 @@ import {
   getSelectedAccount,
   getMpcDeviceId,
   setMpcDeviceId,
+  getMpcDeviceKeys,
   getMpcDeviceKey,
   saveMpcDeviceKey,
   getMpcParticipant,
@@ -25,12 +26,18 @@ import {
   saveMpcSession,
   getMpcSessionList,
   getMpcWireState,
+  getMpcWireStateList,
   saveMpcWireState,
   deleteMpcWireState,
+  getMpcWireStateEncryptionKey,
+  setMpcWireStateEncryptionKey,
+  MpcStorageKeys,
+  setStorage,
   getMpcSignRequests,
   getMpcSignRequest,
   saveMpcSignRequest,
   getMpcMessage,
+  getMpcMessages,
   saveMpcMessage,
   appendMpcAuditLog,
   getMpcAuditExportConfig,
@@ -78,20 +85,22 @@ const DEFAULT_MPC_UCAN_TTL_HOURS = 24;
 const MPC_IGNORED_INVITES_SETTING = 'mpcIgnoredInviteIds';
 const MPC_SESSION_ACTIVE_STATUSES = new Set(['active', 'completed', 'complete', 'succeeded', 'success']);
 const MPC_SESSION_READY_STATUSES = new Set(['ready']);
-const MPC_SESSION_RUNNING_STATUSES = new Set(['rounds', 'running', 'in_progress', 'in-progress']);
+const MPC_SESSION_RUNNING_STATUSES = new Set(['rounds', 'running', 'in_progress', 'in-progress', 'keygen_running']);
 const MPC_SESSION_FAILED_STATUSES = new Set(['failed', 'error']);
 const MPC_SESSION_INTERRUPTED_STATUSES = new Set(['interrupted', 'keygen_interrupted']);
+const MPC_SESSION_CLOSED_STATUSES = new Set([
+  ...MPC_SESSION_FAILED_STATUSES, ...MPC_SESSION_INTERRUPTED_STATUSES,
+  'keygen_failed', 'expired', 'rejected', 'cancelled', 'canceled'
+]);
 const INVALID_MPC_WALLET_NAMES = new Set(['MPC 钱包创建邀请', 'MPC 钱包邀请']);
 const MPC_WIRE_PUMP_INTERVAL_MS = 1000;
-const MPC_WIRE_PUMP_MAX_TICKS = 90;
-const MPC_WIRE_PUMP_MAX_IDLE_TICKS = 12;
-const MPC_AUX_INFO_WIRE_PUMP_MAX_TICKS = 900;
-const MPC_AUX_INFO_WIRE_PUMP_MAX_IDLE_TICKS = 180;
-// Aux-info wall-clock deadline. Kept shorter than the offscreen single-request
-// timeout (15 min) so production CGGMP24 aux-info is guaranteed to converge to
-// a terminal `failed` state (with reason `MPC_AUX_INFO_DEADLINE_EXCEEDED`)
-// rather than stall indefinitely under the dev-verification/profile WASM.
-const MPC_AUX_INFO_DEADLINE_MS = 10 * 60 * 1000;
+const MPC_WIRE_PUMP_MAX_TICKS = Number.POSITIVE_INFINITY;
+const MPC_WIRE_PUMP_MAX_IDLE_TICKS = Number.POSITIVE_INFINITY;
+// MPC participation has no implicit wall-clock timeout. A session may carry
+// an explicit expiry or auxInfoWaitTimeoutMs when the initiator sets one.
+const MPC_AUX_INFO_WIRE_PUMP_MAX_TICKS = Number.POSITIVE_INFINITY;
+const MPC_AUX_INFO_WIRE_PUMP_MAX_IDLE_TICKS = Number.POSITIVE_INFINITY;
+const MPC_AUX_INFO_DEADLINE_MS = 0;
 // Maximum number of generational aux-info retries before giving up with
 // `wire-aux-info-retry-exhausted` audit. Bounds retry storms when the remote
 // aux-info WASM cannot converge.
@@ -151,6 +160,39 @@ function normalizeMpcVersion(value, fallback = 1) {
   return fallback;
 }
 
+function getHighestMpcVersion(...values) {
+  return values.reduce((highest, value) => {
+    const version = Number(value);
+    return Number.isInteger(version) && version > highest ? version : highest;
+  }, 1);
+}
+
+function parseMpcTimestamp(value) {
+  if (value === null || value === undefined || value === '') return 0;
+  const numeric = Number(value);
+  if (Number.isFinite(numeric)) return numeric > 0 ? numeric : 0;
+  const parsed = Date.parse(String(value));
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+function resolveMpcWaitDeadlineAt({ session, wallet, startedAt, timeoutMs = 0 } = {}) {
+  const configuredTimeout = Number(
+    timeoutMs
+    || session?.auxInfoWaitTimeoutMs
+    || session?.waitTimeoutMs
+    || wallet?.auxInfoWaitTimeoutMs
+    || wallet?.waitTimeoutMs
+    || 0
+  );
+  const startTime = parseMpcTimestamp(startedAt);
+  const expiryTimes = [
+    Number.isFinite(configuredTimeout) && configuredTimeout > 0 && startTime > 0 ? startTime + configuredTimeout : 0,
+    parseMpcTimestamp(session?.expiresAt),
+    parseMpcTimestamp(wallet?.expiresAt)
+  ].filter(timestamp => timestamp > 0);
+  return expiryTimes.length ? Math.min(...expiryTimes) : 0;
+}
+
 function summarizeMpcWireMessages(messages = []) {
   return (Array.isArray(messages) ? messages : []).slice(0, 8).map((message) => ({
     seq: Number(message?.seq ?? message?.envelope?.sequence ?? 0),
@@ -177,7 +219,14 @@ class MpcService {
       getToken: async () => await getUserSetting('mpcCoordinatorUcanToken', '')
     });
     this._streams = new Map();
+    this._streamReconnectTimers = new Map();
+    this._streamReconnectAttempts = new Map();
+    this._isUnlocked = false;
+    this._wireStateEncryptionPassword = '';
+    this._wireStateEncryptionKeyPersisted = false;
+    this._wireStateEncryptionKeyPromise = null;
     this._streamCursors = new Map();
+    this._streamEventChains = new Map();
     this._exportInFlight = false;
     this._keygenStarts = new Set();
     this._wireTicks = new Map();
@@ -200,14 +249,191 @@ class MpcService {
   async onUnlocked(password) {
     await this.init();
     if (!password) return;
-    await this.ensureDeviceKeys(password);
+    this._isUnlocked = true;
+    try {
+      await this.ensureDeviceKeys(password);
+      await this._ensureWireStateEncryptionKey(password);
+      await this._migrateLegacyWireSnapshots();
+    } catch (error) {
+      await this.onLocked();
+      throw error;
+    }
     // MPC has no user-facing enable switch. Prepare its coordinator session
     // as part of wallet unlock so notifications are authorized immediately.
     await this._ensureCoordinatorToken({ password });
+    await this._recoverStaleAuxInfoSessions(password).catch((error) => {
+      logMpcDebug('aux-info:unlock-watchdog-failed', {
+        error: error?.message || String(error || '')
+      });
+    });
+    await this._resumePendingAuxInfoWallets(password).catch((error) => {
+      logMpcDebug('aux-info:unlock-resume-failed', {
+        error: error?.message || String(error || '')
+      });
+    });
+    await this._resumePendingMpcSessions(password).catch((error) => {
+      logMpcDebug('session:unlock-resume-failed', {
+        error: error?.message || String(error || '')
+      });
+    });
+  }
+
+  async _resumePendingMpcSessions(password) {
+    const sessions = await getMpcSessionList().catch(() => []);
+    let resumed = 0;
+    for (const session of Array.isArray(sessions) ? sessions : []) {
+      const sessionId = String(session?.id || '').trim();
+      const status = String(session?.status || '').trim().toLowerCase();
+      if (!sessionId || MPC_SESSION_CLOSED_STATUSES.has(status)) continue;
+      // A completed keygen session still carries this wallet's signing traffic.
+      if (session.type !== 'keygen' && MPC_SESSION_ACTIVE_STATUSES.has(status)) continue;
+
+      await this.startEventStream(sessionId, {
+        password,
+        cursor: session?.streamCursor || ''
+      }).catch((error) => {
+        logMpcDebug('session:unlock-stream-resume-failed', {
+          sessionId,
+          error: error?.message || String(error || '')
+        });
+      });
+
+      if (
+        String(session?.type || '').trim().toLowerCase() === 'keygen'
+        && (MPC_SESSION_READY_STATUSES.has(status) || MPC_SESSION_RUNNING_STATUSES.has(status))
+      ) {
+        await this._maybeStartKeygen(session, { password }).catch((error) => {
+          logMpcDebug('keygen:unlock-resume-failed', {
+            sessionId,
+            error: error?.message || String(error || '')
+          });
+        });
+      }
+      resumed += 1;
+    }
+
+    let pendingSignRequests = 0;
+    if (resumed) {
+      // Collect the pending IDs before advancing any request, since completion
+      // changes the size and offsets of the coordinator's pending result set.
+      const pendingIds = new Set();
+      const pageSize = 50;
+      for (let page = 1; ; page++) {
+        const batch = await this.listSignRequests({ password, status: 'pending', pageSize, page });
+        for (const item of batch.items) pendingIds.add(item.id);
+        if (!batch.items.length || page * pageSize >= batch.page.total) break;
+      }
+      for (const requestId of pendingIds) {
+        const result = await this.processPendingWireSignRequests({ requestId, syncRemote: false, password });
+        const item = result?.processed?.find((entry) => entry.requestId === requestId);
+        await this._appendAuditLog({
+          sessionId: item?.sessionId || '',
+          level: item?.status === 'skipped' ? 'warn' : 'info',
+          action: item?.status === 'skipped' ? 'sign-request-resume-skipped' : 'sign-request-resumed',
+          message: item?.error || '解锁后已恢复待处理 MPC 签名请求',
+          metadata: {
+            requestId,
+            status: item?.status || 'missing',
+            tickCount: item?.tickCount || 0
+          }
+        }).catch(() => null);
+      }
+      pendingSignRequests = pendingIds.size;
+    }
+    return { resumed, pendingSignRequests };
+  }
+
+  async _resolveLatestRemoteAuxInfoContext({ session, keyShare } = {}) {
+    const sessionId = String(session?.id || '').trim();
+    if (!sessionId) return { remoteGeneration: 0, remoteSenderIndex: -1 };
+    let localMessages = [];
+    try {
+      const messages = await getMpcMessages();
+      localMessages = Object.values(messages || {}).filter((message) => (
+        String(message?.sessionId || '').trim() === sessionId
+      ));
+    } catch { /* best-effort */ }
+
+    const localParticipantIndex = Number.isInteger(Number(keyShare?.participantIndex))
+      ? Number(keyShare.participantIndex)
+      : -1;
+    let remoteGeneration = 0;
+    let remoteSenderIndex = -1;
+    const observe = (message) => {
+      const envelope = message?.envelope;
+      const sender = Number(envelope?.sender_index ?? message?.sender);
+      if (envelope?.protocol !== 'aux-info' || !Number.isInteger(sender) || sender < 0 || sender === localParticipantIndex) return;
+      const generation = this._parseAuxInfoGeneration(envelope.request_id, session, keyShare);
+      if (generation > remoteGeneration || (generation === remoteGeneration && sender < remoteSenderIndex)) {
+        remoteGeneration = generation;
+        remoteSenderIndex = sender;
+      }
+    };
+    localMessages.forEach(observe);
+    // Incoming events and our outgoing acknowledgements share a sequence.
+    // The highest locally stored sequence doesn't prove we received earlier peer messages.
+    const limit = 500;
+    let after = 0;
+    try {
+      while (true) {
+        const page = await this._coordinator.fetchMessages(sessionId, { after, limit });
+        const messages = Array.isArray(page?.messages) ? page.messages : [];
+        messages.forEach(observe);
+        const next = Number(page?.nextSequence);
+        if (messages.length < limit || !Number.isSafeInteger(next) || next <= after) break;
+        after = next;
+      }
+    } catch { /* Use the highest matching generation observed so far. */ }
+    return { remoteGeneration, remoteSenderIndex };
+  }
+
+  async _resumePendingAuxInfoWallets(password) {
+    const wallets = await getMpcWalletList().catch(() => []);
+    let resumed = 0;
+    for (const wallet of Array.isArray(wallets) ? wallets : []) {
+      const walletId = String(wallet?.id || '').trim();
+      if (!walletId || !String(wallet?.address || '').trim()) continue;
+      if (String(wallet?.status || '').trim() === 'active') continue;
+      const keyShare = await this._findLatestLocalKeyShareForWallet(walletId).catch(() => null);
+      if (!keyShare?.share || keyShare?.completeKeyShare) continue;
+      const sessionId = String(wallet?.keygenSessionId || keyShare?.sessionId || '').trim();
+      const session = sessionId ? await getMpcSession(sessionId).catch(() => null) : null;
+      if (!session) continue;
+      const auxStatus = String(session?.auxInfoStatus || wallet?.auxInfoStatus || '').trim();
+      // Failures are surfaced to the user with an explicit retry action. Do not
+      // burn retry generations on every unlock while the other party is offline.
+      if (auxStatus === 'failed') continue;
+      const remoteContext = await this._resolveLatestRemoteAuxInfoContext({ session, keyShare });
+      const result = await this._maybeContinueAuxInfoForWallet({
+        session,
+        wallet,
+        password,
+        remoteGeneration: remoteContext.remoteGeneration,
+        remoteSenderIndex: remoteContext.remoteSenderIndex
+      }).catch(() => null);
+      if (result) resumed += 1;
+    }
+    if (resumed) {
+      logMpcDebug('aux-info:unlock-resume', { resumed });
+    }
+    return { resumed };
   }
 
   async onLocked() {
+    this._isUnlocked = false;
     this._deviceKeys = null;
+    this._wireStateEncryptionPassword = '';
+    this._wireStateEncryptionKeyPersisted = false;
+    for (const timer of this._streamReconnectTimers.values()) clearTimeout(timer);
+    this._streamReconnectTimers.clear();
+    this._streamReconnectAttempts.clear();
+    for (const pump of this._wireSessionPumps.values()) pump.stop();
+    for (const stream of this._streams.values()) stream.close();
+    this._streams.clear();
+    for (const [key, adapter] of this._wireSessionAdapters) {
+      const sessionId = String(key).split(':', 1)[0];
+      await adapter.clearSession?.(sessionId);
+    }
   }
 
   async evaluateWalletSigningReadiness(walletOrId) {
@@ -359,7 +585,11 @@ class MpcService {
       throw new Error('MPC_WALLET_NOT_FOUND');
     }
     const reason = String(initial?.reason || '').trim();
-    if (!['MPC_COMPLETE_KEY_SHARE_NOT_FOUND', 'MPC_KEY_SHARE_NOT_FOUND'].includes(reason)) {
+    const startableAuxInfoFailure = reason.startsWith('MPC_AUX_INFO_');
+    if (
+      !['MPC_COMPLETE_KEY_SHARE_NOT_FOUND', 'MPC_KEY_SHARE_NOT_FOUND'].includes(reason)
+      && !startableAuxInfoFailure
+    ) {
       return {
         ...initial,
         action: 'not_startable',
@@ -398,10 +628,18 @@ class MpcService {
       walletParticipantCount: Array.isArray(wallet?.participants) ? wallet.participants.length : 0,
       sessionParticipantCount: Array.isArray(session?.participants) ? session.participants.length : 0
     });
+    const preparationKeyShare = initial?.keyShare || await this._findLatestLocalKeyShareForWallet(wallet.id).catch(() => null);
+    const remoteContext = await this._resolveLatestRemoteAuxInfoContext({
+      session,
+      keyShare: preparationKeyShare
+    });
     const continuation = await this._maybeContinueAuxInfoForWallet({
       session,
       wallet,
-      password: options.password
+      password: options.password,
+      remoteGeneration: remoteContext.remoteGeneration,
+      remoteSenderIndex: remoteContext.remoteSenderIndex,
+      manualRetry: true
     });
     const readiness = await this.reconcileWalletSigningReadiness(wallet.id);
     const failed = Boolean(continuation?.failed);
@@ -610,6 +848,7 @@ class MpcService {
       return null;
     }
     return {
+      ...fallback,
       id: sessionId,
       type: String(input.type || fallback.type || 'keygen').trim() || 'keygen',
       name: this._resolveWalletName(input, fallback.name || ''),
@@ -705,7 +944,7 @@ class MpcService {
     return session;
   }
 
-  async _maybeStartKeygen(session) {
+  async _maybeStartKeygen(session, options = {}) {
     const status = String(session?.status || '').trim().toLowerCase();
     if (status !== 'ready' && !MPC_SESSION_RUNNING_STATUSES.has(status)) return;
     const sessionId = String(session?.id || '').trim();
@@ -713,7 +952,7 @@ class MpcService {
     this._keygenStarts.add(sessionId);
     try {
       if (status === 'ready') {
-        await this.startKeygenSession({ sessionId });
+        await this.startKeygenSession({ sessionId, password: options.password });
         return;
       }
       const hasLocalState = await this._hasWireSessionAdapterForLocalParticipant(session, 'keygen');
@@ -722,11 +961,12 @@ class MpcService {
         return;
       }
       const recipientIndex = await this._resolveLocalParticipantIndex(session);
-      await this.tickWireSession({ sessionId, protocol: 'keygen', recipientIndex });
+      await this.tickWireSession({ sessionId, protocol: 'keygen', recipientIndex, password: options.password });
       this._startWireSessionPump({
         sessionId,
         protocol: 'keygen',
-        recipientIndex
+        recipientIndex,
+        password: options.password
       });
     } catch (error) {
       await this._appendAuditLog({
@@ -855,12 +1095,20 @@ class MpcService {
     if (endpoint) {
       this._coordinator.setEndpoint(endpoint);
     }
+    const signingAccount = options.signingAccount || await getCoordinatorSigningAccount();
+    const expectedIssuerAddress = (
+      normalizeAddressForFamily(signingAccount?.address, signingAccount?.namespace)
+      || String(signingAccount?.address || '')
+    ).toLowerCase();
     const result = await ensureTargetUcanToken({
       endpoint,
       tokenSettingKey: 'mpcCoordinatorUcanToken',
       audienceSettingKey: 'mpcCoordinatorUcanAudience',
       resourceSettingKey: 'mpcCoordinatorUcanResource',
       actionSettingKey: 'mpcCoordinatorUcanAction',
+      issuerSettingKey: 'mpcCoordinatorUcanIssuer',
+      expectedIssuerAddress,
+      signingAccount,
       defaultResource: DEFAULT_MPC_UCAN_RESOURCE,
       defaultAction: DEFAULT_MPC_UCAN_ACTION,
       ttlHours: options.ttlHours ?? DEFAULT_MPC_UCAN_TTL_HOURS,
@@ -1039,7 +1287,7 @@ class MpcService {
       id: sessionId,
       participants: [participantId],
       updatedAt: now
-    });
+    }, { autoStartKeygen: options.autoStartKeygen !== false });
     await this._appendAuditLog({
       sessionId,
       level: 'info',
@@ -1426,10 +1674,7 @@ class MpcService {
       // the first attempt). Increments happen later in `_failAuxInfoForDeadline`
       // and `_maybeContinueAuxInfoForWallet`; `_buildAuxInfoRequestId` reads the
       // value we persist here.
-      const auxInfoGeneration = normalizeMpcVersion(
-        session?.auxInfoGeneration,
-        normalizeMpcVersion(wallet?.auxInfoGeneration)
-      );
+      const auxInfoGeneration = getHighestMpcVersion(session?.auxInfoGeneration, wallet?.auxInfoGeneration);
       const nextSession = {
         ...session,
         auxInfoStatus: 'running',
@@ -1475,10 +1720,7 @@ class MpcService {
     } catch (error) {
       const reason = error?.message || String(error || '') || 'MPC_AUX_INFO_START_FAILED';
       const now = getTimestamp();
-      const auxInfoGeneration = normalizeMpcVersion(
-        session?.auxInfoGeneration,
-        normalizeMpcVersion(wallet?.auxInfoGeneration)
-      );
+      const auxInfoGeneration = getHighestMpcVersion(session?.auxInfoGeneration, wallet?.auxInfoGeneration);
       const failedShare = keyShare
         ? {
           ...keyShare,
@@ -1538,7 +1780,14 @@ class MpcService {
     }
   }
 
-  async _maybeContinueAuxInfoForWallet({ session, wallet, password } = {}) {
+  async _maybeContinueAuxInfoForWallet({
+    session,
+    wallet,
+    password,
+    remoteGeneration = 0,
+    remoteSenderIndex = -1,
+    manualRetry = false
+  } = {}) {
     const sessionId = String(session?.id || wallet?.keygenSessionId || '').trim();
     const walletId = String(wallet?.id || session?.walletId || '').trim();
     if (!sessionId || !walletId || !this._hasLocalKeygenMaterial(wallet)) {
@@ -1622,82 +1871,71 @@ class MpcService {
         updatedAt: getTimestamp()
       });
     }
+
     const auxStatus = String(session?.auxInfoStatus || wallet?.auxInfoStatus || '').trim();
+    const currentGeneration = getHighestMpcVersion(
+      session?.auxInfoGeneration,
+      wallet?.auxInfoGeneration,
+      keyShare?.auxInfoGeneration
+    );
+    const normalizedRemoteGeneration = Number.isInteger(Number(remoteGeneration)) && Number(remoteGeneration) > 0
+      ? Number(remoteGeneration)
+      : 0;
+    const normalizedRemoteSenderIndex = Number.isInteger(Number(remoteSenderIndex)) && Number(remoteSenderIndex) >= 0
+      ? Number(remoteSenderIndex)
+      : -1;
+    const persistGeneration = async (generation, reason) => {
+      const next = await this._saveAuxInfoGeneration({
+        session: participantSession,
+        wallet,
+        keyShare,
+        generation
+      });
+      participantSession.auxInfoGeneration = next;
+      if (wallet) wallet.auxInfoGeneration = next;
+      if (keyShare) keyShare.auxInfoGeneration = next;
+      logMpcDebug('aux-info:generation-selected', {
+        sessionId,
+        walletId,
+        previousGeneration: currentGeneration,
+        nextGeneration: next,
+        remoteGeneration: normalizedRemoteGeneration,
+        remoteSenderIndex: normalizedRemoteSenderIndex,
+        participantIndex,
+        reason
+      });
+      return next;
+    };
+
+    if (
+      Number(session?.auxInfoGeneration || 1) !== currentGeneration
+      || Number(wallet?.auxInfoGeneration || 1) !== currentGeneration
+      || Number(keyShare?.auxInfoGeneration || 1) !== currentGeneration
+    ) {
+      await persistGeneration(currentGeneration, 'reconcile-persisted-generations');
+    }
+
     if (auxStatus === 'running') {
       const requestId = this._buildAuxInfoRequestId({ session: participantSession, wallet });
       const cursorKey = this._buildWireSessionKey({ sessionId, recipientIndex: participantIndex, protocol: 'aux-info' });
-      const wireState = await getMpcWireState({
-        sessionId,
-        protocol: 'aux-info',
-        participantIndex,
-        requestId
-      });
       const canResume = this._wireSessionPumps.has(cursorKey) && this._wireSessionAdapters.has(cursorKey);
-      if (canResume) {
-        logMpcDebug('aux-info:resume-pump', {
-          sessionId,
-          walletId,
-          participantId,
-          participantIndex,
-          auxStatus,
-          participantsCount: participants.length
-        });
-        this._startWireSessionPump({
-          sessionId,
-          walletId,
-          protocol: 'aux-info',
-          participantId,
-          recipientIndex: participantIndex,
-          password
-        });
+      if (canResume && normalizedRemoteGeneration <= currentGeneration) {
         return { resumed: true };
       }
-      logMpcDebug('aux-info:restart-stale-running', {
-        sessionId,
-        walletId,
-        participantId,
-        participantIndex,
-        requestId,
-        auxStatus,
-        participantsCount: participants.length,
-        hasWireState: Boolean(wireState?.snapshot),
-        wireStatePersistable: wireState?.snapshot?.persistable
-      });
-      // Bump generation before restarting so the new attempt's requestId is
-      // disjoint from the previous WASM session's requestId; any orphan
-      // in-flight messages on the wire will fail to decode against the new id.
-      const bumpedGeneration = await this._bumpAuxInfoGeneration({
-        session,
-        wallet,
-        participantSession,
-        keyShare,
-        reason: 'aux-info:restart-stale-running'
-      });
-      // Carry the freshly bumped generation into the in-memory objects handed to
-      // `_startAuxInfoAfterWireKeygen`; otherwise the stale `participantSession`
-      // (built above from the pre-bump session) would re-persist the old
-      // generation and defeat the requestId fencing we just established.
-      participantSession.auxInfoGeneration = bumpedGeneration;
-      participantSession.auxInfoStartedAt = undefined;
-      participantSession.auxInfoFailedAt = undefined;
-      if (wallet) {
-        wallet.auxInfoGeneration = bumpedGeneration;
-        wallet.auxInfoStartedAt = undefined;
-        wallet.auxInfoFailedAt = undefined;
-      }
-      await this._resetWireRuntimeState({
-        sessionId,
-        protocol: 'aux-info',
-        recipientIndex: participantIndex,
-        requestId
-      });
+
+      const adoptPeer = normalizedRemoteGeneration > currentGeneration
+        && normalizedRemoteSenderIndex >= 0 && normalizedRemoteSenderIndex < participantIndex;
+      await this._resetWireRuntimeState({ sessionId, protocol: 'aux-info', recipientIndex: participantIndex, requestId });
+      const next = adoptPeer ? normalizedRemoteGeneration : Math.max(currentGeneration, normalizedRemoteGeneration) + 1;
+      await persistGeneration(next, adoptPeer ? 'adopt-newer-authority-generation' : 'restart-aux-info');
+      participantSession.auxInfoStatus = '';
+      if (wallet) wallet.auxInfoStatus = '';
     }
+
     if (auxStatus === 'failed') {
-      const currentGeneration = normalizeMpcVersion(
-        session?.auxInfoGeneration,
-        normalizeMpcVersion(wallet?.auxInfoGeneration)
-      );
-      if (currentGeneration >= MPC_AUX_INFO_MAX_GENERATIONS) {
+      if (!manualRetry && normalizedRemoteGeneration > 0 && normalizedRemoteGeneration <= currentGeneration) return null;
+      const automaticRetryBudgetExhausted = currentGeneration >= MPC_AUX_INFO_MAX_GENERATIONS;
+      if (!manualRetry && normalizedRemoteGeneration <= 0 && automaticRetryBudgetExhausted) {
         await this._appendAuditLog({
           sessionId,
           walletId,
@@ -1714,7 +1952,16 @@ class MpcService {
         });
         return { exhausted: true, generation: currentGeneration };
       }
-      const nextGeneration = currentGeneration + 1;
+      // A user-initiated retry is allowed to open a fresh generation even after
+      // the automatic retry budget is exhausted. The peer will adopt this new
+      // generation when it sees the next Aux-info message.
+      const remoteParticipantIsAuthority = (
+        normalizedRemoteSenderIndex >= 0
+        && normalizedRemoteSenderIndex < participantIndex
+      );
+      const nextGeneration = remoteParticipantIsAuthority && normalizedRemoteGeneration > currentGeneration
+        ? normalizedRemoteGeneration
+        : Math.max(currentGeneration, normalizedRemoteGeneration) + 1;
       const now = getTimestamp();
       const nextSession = {
         ...participantSession,
@@ -1742,11 +1989,12 @@ class MpcService {
       await saveMpcSession(nextSession);
       await saveMpcWallet(nextWallet);
       if (nextKeyShare) await saveMpcKeyShare(nextKeyShare);
-      logMpcDebug('aux-info:continue-bumped-generation', {
+      logMpcDebug('aux-info:continue-restarted', {
         sessionId,
         walletId,
         previousGeneration: currentGeneration,
         nextGeneration,
+        remoteGeneration: normalizedRemoteGeneration,
         auxStatus
       });
       return await this._startAuxInfoAfterWireKeygen({
@@ -1757,9 +2005,15 @@ class MpcService {
         password
       });
     }
+
+    if (auxStatus !== 'running' && normalizedRemoteGeneration > currentGeneration) {
+      await persistGeneration(normalizedRemoteGeneration, 'initial-start-with-newer-remote-generation');
+    }
+    participantSession.auxInfoStatus = '';
+    if (wallet) wallet.auxInfoStatus = '';
     return await this._startAuxInfoAfterWireKeygen({
-      session: auxStatus === 'running' ? { ...participantSession, auxInfoStatus: '' } : participantSession,
-      wallet: auxStatus === 'running' ? { ...wallet, auxInfoStatus: '' } : wallet,
+      session: participantSession,
+      wallet,
       participantId,
       participantIndex,
       password
@@ -1987,6 +2241,7 @@ class MpcService {
     };
     await saveMpcSignRequest(next);
 
+    let completedRemotely = false;
     if (sessionId && localParticipantId && typeof this._coordinator.completeSignRequest === 'function') {
       const payload = {
         requestId: signRequestId,
@@ -2000,6 +2255,7 @@ class MpcService {
         password
       });
       const response = await this._coordinator.completeSignRequest(signRequestId, payload, actionSignature);
+      completedRemotely = Boolean(response);
       if (response) {
         await saveMpcSignRequest({
           ...next,
@@ -2011,6 +2267,7 @@ class MpcService {
         });
       }
     }
+    if (completedRemotely) await this._clearSignRequestWireState(sessionId, signRequestId);
 
     await this._appendAuditLog({
       sessionId,
@@ -2381,14 +2638,51 @@ class MpcService {
     if (!sessionId) return '';
     // Aux-info generation is bumped on every retry so that wire peers isolate
     // stale in-flight WASM sessions from a fresh attempt. The current value is
-    // read from the persisted session/wallet (last write wins) and stays
+    // read from the highest persisted generation and stays
     // stable for the lifetime of a single attempt — generation increments
     // happen in `_failAuxInfoForDeadline` / `_maybeContinueAuxInfoForWallet`.
-    const generation = normalizeMpcVersion(
-      session?.auxInfoGeneration,
-      normalizeMpcVersion(wallet?.auxInfoGeneration)
-    );
+    const generation = getHighestMpcVersion(session?.auxInfoGeneration, wallet?.auxInfoGeneration);
     return `aux-info:v3:${sessionId}:${Number.isFinite(keyVersion) ? keyVersion : 1}:${Number.isFinite(shareVersion) ? shareVersion : 1}:${generation}`;
+  }
+
+  _parseAuxInfoGeneration(requestId, session, fallback) {
+    const parts = String(requestId || '').trim().split(':');
+    if (parts[0] !== 'aux-info' || parts[1] !== 'v3' || parts.length < 6) return 0;
+    const generation = Number(parts[parts.length - 1]);
+    if (!Number.isSafeInteger(generation) || generation <= 0) return 0;
+    if (session) {
+      const keyVersion = normalizeMpcVersion(session.keyVersion, normalizeMpcVersion(fallback?.keyVersion));
+      const shareVersion = normalizeMpcVersion(session.shareVersion, normalizeMpcVersion(fallback?.shareVersion));
+      if (requestId !== `aux-info:v3:${session.id}:${keyVersion}:${shareVersion}:${generation}`) return 0;
+    }
+    return generation;
+  }
+
+  async _saveAuxInfoGeneration({ session, wallet, keyShare, generation } = {}) {
+    const next = normalizeMpcVersion(generation);
+    const now = getTimestamp();
+    if (session) {
+      await saveMpcSession({
+        ...session,
+        auxInfoGeneration: next,
+        updatedAt: now
+      });
+    }
+    if (wallet) {
+      await saveMpcWallet({
+        ...wallet,
+        auxInfoGeneration: next,
+        updatedAt: now
+      });
+    }
+    if (keyShare) {
+      await saveMpcKeyShare({
+        ...keyShare,
+        auxInfoGeneration: next,
+        updatedAt: now
+      });
+    }
+    return next;
   }
 
   async _resetWireRuntimeState({ sessionId, recipientIndex, protocol = '', requestId = '' } = {}) {
@@ -2427,44 +2721,6 @@ class MpcService {
     return { reset: true, key };
   }
 
-  async _bumpAuxInfoGeneration({ session, wallet, participantSession, keyShare, reason = '' } = {}) {
-    const current = normalizeMpcVersion(
-      session?.auxInfoGeneration,
-      normalizeMpcVersion(wallet?.auxInfoGeneration)
-    );
-    const next = current + 1;
-    const now = getTimestamp();
-    if (session || participantSession) {
-      const base = participantSession || session;
-      await saveMpcSession({
-        ...base,
-        auxInfoGeneration: next,
-        updatedAt: now
-      }).catch(() => null);
-    }
-    if (wallet) {
-      await saveMpcWallet({
-        ...wallet,
-        auxInfoGeneration: next,
-        updatedAt: now
-      }).catch(() => null);
-    }
-    if (keyShare) {
-      await saveMpcKeyShare({
-        ...keyShare,
-        auxInfoGeneration: next,
-        updatedAt: now
-      }).catch(() => null);
-    }
-    logMpcDebug('aux-info:generation-bumped', {
-      sessionId: String(session?.id || participantSession?.id || wallet?.keygenSessionId || '').trim(),
-      walletId: String(wallet?.id || session?.walletId || '').trim(),
-      previousGeneration: current,
-      nextGeneration: next,
-      reason
-    });
-    return next;
-  }
 
   // Converge an aux-info attempt to a persisted terminal `failed` state instead
   // of the historical silent `stop()`. Generation-fenced: if the persisted
@@ -2490,10 +2746,7 @@ class MpcService {
       return { failed: false, skipped: 'completed' };
     }
     if (Number.isInteger(Number(generation))) {
-      const persistedGeneration = normalizeMpcVersion(
-        session?.auxInfoGeneration,
-        normalizeMpcVersion(wallet?.auxInfoGeneration)
-      );
+      const persistedGeneration = getHighestMpcVersion(session?.auxInfoGeneration, wallet?.auxInfoGeneration);
       if (persistedGeneration !== Number(generation)) {
         logMpcDebug('aux-info:deadline-fenced-stale-generation', {
           sessionId: normalizedSessionId,
@@ -2506,10 +2759,7 @@ class MpcService {
       }
     }
     const now = getTimestamp();
-    const generationToPersist = normalizeMpcVersion(
-      session?.auxInfoGeneration,
-      normalizeMpcVersion(wallet?.auxInfoGeneration)
-    );
+    const generationToPersist = getHighestMpcVersion(session?.auxInfoGeneration, wallet?.auxInfoGeneration);
     if (session && currentStatus !== 'failed') {
       await saveMpcSession({
         ...session,
@@ -2585,7 +2835,12 @@ class MpcService {
   // wall-clock deadline has elapsed and that has no live in-memory pump (e.g.
   // after a Service Worker restart dropped the pump/adapter maps), converges
   // them to `failed` then triggers a generational retry.
-  async _recoverStaleAuxInfoSessions() {
+  async _recoverStaleAuxInfoSessions(password = '') {
+    const recoveryPassword = password || getCachedPassword();
+    if (!recoveryPassword) {
+      logMpcDebug('aux-info:watchdog-deferred-while-locked');
+      return { checked: 0, recovered: 0, deferred: true };
+    }
     let wallets = [];
     try {
       wallets = await getMpcWalletList();
@@ -2606,10 +2861,13 @@ class MpcService {
       checked += 1;
       const sessionId = String(wallet?.keygenSessionId || '').trim();
       const session = sessionId ? await getMpcSession(sessionId).catch(() => null) : null;
-      const startedAt = Number(session?.auxInfoStartedAt ?? wallet?.auxInfoStartedAt ?? 0);
-      const deadlineAt = Number.isFinite(startedAt) && startedAt > 0
-        ? startedAt + MPC_AUX_INFO_DEADLINE_MS
-        : 0;
+      const startedAt = session?.auxInfoStartedAt ?? wallet?.auxInfoStartedAt ?? 0;
+      const deadlineAt = resolveMpcWaitDeadlineAt({
+        session,
+        wallet,
+        startedAt,
+        timeoutMs: MPC_AUX_INFO_DEADLINE_MS
+      });
       if (!deadlineAt || now < deadlineAt) {
         continue;
       }
@@ -2624,10 +2882,7 @@ class MpcService {
         // A live pump owns this attempt; let it converge on its own deadline.
         continue;
       }
-      const generation = normalizeMpcVersion(
-        session?.auxInfoGeneration,
-        normalizeMpcVersion(wallet?.auxInfoGeneration)
-      );
+      const generation = getHighestMpcVersion(session?.auxInfoGeneration, wallet?.auxInfoGeneration);
       logMpcDebug('aux-info:watchdog-recover', {
         sessionId,
         walletId,
@@ -2651,7 +2906,8 @@ class MpcService {
       if (refreshedWallet) {
         await this._maybeContinueAuxInfoForWallet({
           session: refreshedSession || session,
-          wallet: refreshedWallet
+          wallet: refreshedWallet,
+          password: recoveryPassword
         }).catch((error) => {
           logMpcDebug('aux-info:watchdog-retry-failed', {
             sessionId,
@@ -2680,7 +2936,10 @@ class MpcService {
         protocol,
         participantIndex: recipientIndex
       });
-      return Boolean(record?.snapshot && record.snapshot.persistable !== false);
+      return Boolean(
+        (record?.encryptedSnapshot || record?.snapshot)
+        && record?.snapshot?.persistable !== false
+      );
     } catch {
       return false;
     }
@@ -2754,22 +3013,56 @@ class MpcService {
   }
 
   _createWireStateStore({ protocol = '', senderIndex = null, requestId = '' } = {}) {
+    const ensureEncryptionKey = async (password) => {
+      const effectivePassword = password || getCachedPassword();
+      if (effectivePassword) return await this._ensureWireStateEncryptionKey(effectivePassword);
+      if (this._wireStateEncryptionPassword) {
+        if (this._wireStateEncryptionKeyPersisted) return this._wireStateEncryptionPassword;
+      }
+      throw new Error('MPC_WIRE_STATE_PASSWORD_REQUIRED');
+    };
     return {
-      load: async ({ sessionId, protocol: stateProtocol = protocol, senderIndex: stateSenderIndex = senderIndex, requestId: stateRequestId = requestId } = {}) => {
-        return await getMpcWireState({
+      load: async ({ sessionId, protocol: stateProtocol = protocol, senderIndex: stateSenderIndex = senderIndex, requestId: stateRequestId = requestId, password } = {}) => {
+        const record = await getMpcWireState({
           sessionId,
           protocol: stateProtocol,
           participantIndex: stateSenderIndex,
           requestId: stateRequestId
         });
+        if (!record?.encryptedSnapshot) {
+          return record?.snapshot ? { ...record, legacyPlaintext: true } : record;
+        }
+        const encryptionPassword = await ensureEncryptionKey(password);
+        try {
+          return {
+            ...record,
+            snapshot: await decryptObject(record.encryptedSnapshot, encryptionPassword),
+            legacyPlaintext: false
+          };
+        } catch (error) {
+          await this._appendAuditLog({
+            sessionId,
+            level: 'error',
+            action: 'wire-state-decrypt-failed',
+            message: error?.message || 'MPC wire state snapshot could not be decrypted',
+            metadata: {
+              protocol: stateProtocol,
+              participantIndex: stateSenderIndex,
+              requestId: stateRequestId
+            }
+          }).catch(() => null);
+          throw error;
+        }
       },
-      save: async ({ sessionId, protocol: stateProtocol = protocol, senderIndex: stateSenderIndex = senderIndex, requestId: stateRequestId = requestId, snapshot } = {}) => {
+      save: async ({ sessionId, protocol: stateProtocol = protocol, senderIndex: stateSenderIndex = senderIndex, requestId: stateRequestId = requestId, snapshot, password } = {}) => {
+        const encryptionPassword = await ensureEncryptionKey(password);
+        const encryptedSnapshot = await encryptObject(snapshot, encryptionPassword);
         await saveMpcWireState({
           sessionId,
           protocol: stateProtocol,
           participantIndex: stateSenderIndex,
           requestId: stateRequestId,
-          snapshot,
+          encryptedSnapshot,
           updatedAt: getTimestamp()
         });
       },
@@ -2784,6 +3077,50 @@ class MpcService {
     };
   }
 
+  async _migrateLegacyWireSnapshots() {
+    const records = await getMpcWireStateList();
+    for (const record of records) {
+      if (!record?.snapshot || record.encryptedSnapshot) continue;
+      const store = this._createWireStateStore({
+        protocol: record.protocol,
+        senderIndex: record.participantIndex,
+        requestId: record.requestId || ''
+      });
+      await store.save({
+        sessionId: record.sessionId,
+        protocol: record.protocol,
+        senderIndex: record.participantIndex,
+        requestId: record.requestId || '',
+        snapshot: record.snapshot
+      });
+    }
+  }
+
+  async _clearSignRequestWireState(sessionId, requestId) {
+    const session = String(sessionId || '').trim();
+    const id = String(requestId || '').trim();
+    if (!session || !id) return;
+    const records = await getMpcWireStateList(session);
+    for (const record of records) {
+      if (record.protocol === 'sign' && String(record.requestId || '') === id) {
+        await deleteMpcWireState(record.id);
+      }
+    }
+    for (const [key, adapter] of this._wireSessionAdapters) {
+      if (!key.startsWith(`${session}:`) || !key.endsWith(`:${id}`)) continue;
+      const parts = key.split(':');
+      const recipientIndex = Number(parts[1]);
+      await adapter.clearSession?.(session);
+      this._wireSessionAdapters.delete(key);
+      this._wireSessionCursors.delete(this._buildWireSessionKey({
+        sessionId: session,
+        recipientIndex,
+        protocol: 'sign',
+        requestId: id
+      }));
+    }
+  }
+
   _startWireSessionPump(options = {}) {
     const sessionId = String(options.sessionId || '').trim();
     const protocol = String(options.protocol || '').trim();
@@ -2796,7 +3133,7 @@ class MpcService {
       });
       return { started: false };
     }
-    const pumpKey = this._buildWireSessionKey({ sessionId, recipientIndex, protocol });
+    const pumpKey = this._buildWireSessionKey({ sessionId, recipientIndex, protocol, requestId: options.requestId });
     if (this._wireSessionPumps.has(pumpKey)) {
       logMpcDebug('wire-pump:already-running', {
         sessionId,
@@ -2818,6 +3155,7 @@ class MpcService {
     let auxInfoGeneration = normalizeMpcVersion(options.auxInfoGeneration);
     let lastProgressPersistedAt = 0;
     const stop = () => {
+      if (stopped) return;
       stopped = true;
       if (timer) {
         clearTimeout(timer);
@@ -2838,15 +3176,14 @@ class MpcService {
       const session = await getMpcSession(sessionId).catch(() => null);
       const walletId = String(session?.walletId || options.walletId || '').trim();
       const wallet = walletId ? await getMpcWallet(walletId).catch(() => null) : null;
-      auxInfoGeneration = normalizeMpcVersion(
-        session?.auxInfoGeneration,
-        normalizeMpcVersion(wallet?.auxInfoGeneration)
-      );
-      const startedAt = Number(session?.auxInfoStartedAt ?? wallet?.auxInfoStartedAt ?? 0);
-      const deadlineMs = Number(options.deadlineMs) || MPC_AUX_INFO_DEADLINE_MS;
-      deadlineAt = Number.isFinite(startedAt) && startedAt > 0
-        ? startedAt + deadlineMs
-        : Date.now() + deadlineMs;
+      auxInfoGeneration = getHighestMpcVersion(session?.auxInfoGeneration, wallet?.auxInfoGeneration);
+      const startedAt = session?.auxInfoStartedAt ?? wallet?.auxInfoStartedAt ?? 0;
+      deadlineAt = resolveMpcWaitDeadlineAt({
+        session,
+        wallet,
+        startedAt,
+        timeoutMs: options.deadlineMs ?? MPC_AUX_INFO_DEADLINE_MS
+      });
     };
     const shouldStopForState = async () => {
       const session = await getMpcSession(sessionId);
@@ -2871,7 +3208,12 @@ class MpcService {
       if (stopped) return;
       tickCount += 1;
       try {
+        if (protocol === 'sign' && options.requestId) {
+          const request = await getMpcSignRequest(options.requestId);
+          if (request?.status !== 'pending') return stop();
+        }
         await resolveAuxInfoDeadline();
+        if (stopped) return;
         const tick = await this.tickWireSession({
           sessionId,
           protocol,
@@ -2882,6 +3224,7 @@ class MpcService {
           signRequestId: options.signRequestId,
           limit: options.limit
         });
+        if (stopped) return;
         const madeProgress = (tick?.messages?.length || 0) > 0
           || (tick?.outputs?.length || 0) > 0
           || Boolean(tick?.handledResult);
@@ -2921,7 +3264,8 @@ class MpcService {
           handledAuxInfoStatus: tick?.handledResult?.wallet?.auxInfoStatus || ''
         });
         let stopReason = '';
-        if (tick?.error) stopReason = `tick-error:${tick.error}`;
+        if (protocol === 'sign' && tick?.result?.status === 'completed') stopReason = 'sign-completed';
+        else if (tick?.error) stopReason = `tick-error:${tick.error}`;
         else if (protocol === 'keygen' && ['keygen_completed', 'active'].includes(String(tick?.handledResult?.wallet?.status || '').trim())) stopReason = 'keygen-completed';
         else if (protocol === 'aux-info' && String(tick?.handledResult?.wallet?.status || '').trim() === 'active') stopReason = 'aux-info-active';
         else if (await shouldStopForState()) stopReason = 'state-completed';
@@ -2976,6 +3320,7 @@ class MpcService {
           return;
         }
       } catch (error) {
+        if (stopped) return;
         logMpcDebug('wire-pump:error', {
           sessionId,
           protocol,
@@ -3240,7 +3585,7 @@ class MpcService {
     let result = null;
     if (typeof adapter.getResult === 'function') {
       try {
-        result = await adapter.getResult({ sessionId });
+        result = await adapter.getResult({ sessionId, password: options.password });
       } catch (error) {
         if (String(error?.message || error || '') !== 'MPC_TSS_SESSION_NOT_STARTED') {
           throw error;
@@ -3773,6 +4118,7 @@ class MpcService {
     const processed = [];
     for (const signRequest of requests) {
       const id = String(signRequest?.id || '').trim();
+      let processingStage = 'resolve-signing-inputs';
       try {
         const sessionId = String(signRequest?.sessionId || options.sessionId || '').trim();
         if (!sessionId) {
@@ -3805,6 +4151,7 @@ class MpcService {
         const parties = await this.resolveSigningParties(wallet, signRequest, participantIndex, options.password);
         if (!parties) continue;
         const payload = this._resolveSignRequestPayload(signRequest);
+        processingStage = 'restore-or-start-sign-session';
         await this.startWireSession({
           sessionId,
           protocol: 'sign',
@@ -3818,6 +4165,7 @@ class MpcService {
         const maxTicks = Math.max(1, Math.min(Number(options.maxTicks) || 5, 20));
         let tick = null;
         let tickCount = 0;
+        processingStage = 'advance-sign-session';
         for (let attempt = 0; attempt < maxTicks; attempt += 1) {
           tick = await this.tickWireSession({
             sessionId,
@@ -3838,6 +4186,20 @@ class MpcService {
           }
         }
         const updated = await getMpcSignRequest(id);
+        processingStage = 'start-sign-session-pump';
+
+        if (
+          String(updated?.status || signRequest.status || '').trim().toLowerCase() === 'pending'
+          && (options.password || this._deviceKeys || getCachedPassword())
+        ) {
+          this._startWireSessionPump({
+            sessionId,
+            protocol: 'sign',
+            requestId: id,
+            recipientIndex: participantIndex,
+            participantId
+          });
+        }
         processed.push({
           requestId: id,
           status: updated?.status || signRequest.status,
@@ -3849,11 +4211,20 @@ class MpcService {
           handledResult: tick.handledResult
         });
       } catch (error) {
+        const sessionId = String(signRequest?.sessionId || options.sessionId || '').trim();
         processed.push({
           requestId: id,
+          sessionId,
           status: 'skipped',
           error: error?.message || String(error)
         });
+        await this._appendAuditLog({
+          sessionId,
+          level: 'warn',
+          action: 'sign-request-processing-skipped',
+          message: error?.message || 'MPC sign request processing skipped',
+          metadata: { requestId: id, stage: processingStage }
+        }).catch(() => null);
       }
     }
     return {
@@ -4111,39 +4482,77 @@ class MpcService {
       message: '开始订阅协调器事件流'
     });
 
+    let stream;
     const cleanup = () => {
-      this._streams.delete(id);
+      if (this._streams.get(id) === stream) this._streams.delete(id);
     };
 
-    const stream = await this._coordinator.openSessionStream(id, {
-      token: tokenResult.token,
-      cursor,
-      onEvent: (event) => {
-        this._handleStreamEvent(id, event).catch(() => {});
-      },
-      onError: (error) => {
-        const message = error instanceof Error ? error.message : 'stream error';
-        this._appendAuditLog({
-          sessionId: id,
-          level: 'error',
-          action: 'stream-error',
-          message
-        }).catch(() => {});
-        cleanup();
-      },
-      onClose: () => {
-        this._appendAuditLog({
-          sessionId: id,
-          level: 'warn',
-          action: 'stream-close',
-          message: '事件流已断开'
-        }).catch(() => {});
-        cleanup();
-      }
-    });
+    try {
+      stream = await this._coordinator.openSessionStream(id, {
+        token: tokenResult.token,
+        cursor,
+        onEvent: (event) => {
+          if (event?.type === 'connected') this._streamReconnectAttempts.delete(id);
+          this._enqueueStreamEvent(id, event).catch(() => {});
+        },
+        onError: (error) => {
+          const message = error instanceof Error ? error.message : 'stream error';
+          this._appendAuditLog({
+            sessionId: id,
+            level: 'error',
+            action: 'stream-error',
+            message
+          }).catch(() => {});
+          cleanup();
+          this._scheduleStreamReconnect(id);
+        },
+        onClose: () => {
+          this._appendAuditLog({
+            sessionId: id,
+            level: 'warn',
+            action: 'stream-close',
+            message: '事件流已断开'
+          }).catch(() => {});
+          cleanup();
+          this._scheduleStreamReconnect(id);
+        }
+      });
+      this._streams.set(id, stream);
+      return { started: true };
+    } catch (error) {
+      this._scheduleStreamReconnect(id);
+      throw error;
+    }
+  }
 
-    this._streams.set(id, stream);
-    return { started: true };
+  _scheduleStreamReconnect(sessionId) {
+    const id = String(sessionId || '').trim();
+    if (!id || !this._isUnlocked || this._streamReconnectTimers.has(id)) return;
+    const attempt = (this._streamReconnectAttempts.get(id) || 0) + 1;
+    this._streamReconnectAttempts.set(id, attempt);
+    const delay = Math.min(1000 * (2 ** Math.min(attempt - 1, 5)), 30_000);
+    const timer = setTimeout(() => {
+      this._streamReconnectTimers.delete(id);
+      const cursor = this._streamCursors.get(id) || '';
+      this.startEventStream(id, { cursor }).catch(() => {});
+    }, delay);
+    timer?.unref?.();
+    this._streamReconnectTimers.set(id, timer);
+  }
+
+  _enqueueStreamEvent(sessionId, event) {
+    const id = String(sessionId || '').trim();
+    const previous = this._streamEventChains.get(id) || Promise.resolve();
+    const current = previous
+      .catch(() => null)
+      .then(() => this._handleStreamEvent(id, event));
+    this._streamEventChains.set(id, current);
+    current.finally(() => {
+      if (this._streamEventChains.get(id) === current) {
+        this._streamEventChains.delete(id);
+      }
+    }).catch(() => {});
+    return current;
   }
 
   async stopEventStream(sessionId) {
@@ -4152,6 +4561,10 @@ class MpcService {
       throw new Error('sessionId is required');
     }
     const stream = this._streams.get(id);
+    const reconnectTimer = this._streamReconnectTimers.get(id);
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    this._streamReconnectTimers.delete(id);
+    this._streamReconnectAttempts.delete(id);
     if (stream?.close) {
       stream.close();
     }
@@ -4165,32 +4578,129 @@ class MpcService {
     return { stopped: true };
   }
 
-  async reencryptDeviceKeys(oldPassword, newPassword) {
+  async preparePasswordChange(oldPassword, newPassword) {
     await this.init();
     const deviceId = this._deviceId || (await getMpcDeviceId());
-    if (!deviceId) {
-      return { updated: false };
-    }
-    const record = await getMpcDeviceKey(deviceId);
-    if (!record) {
-      return { updated: false };
-    }
-    const [signingJwk, e2eJwk] = await Promise.all([
-      decryptObject(record.encryptedSigningPrivateKey, oldPassword),
-      decryptObject(record.encryptedE2ePrivateKey, oldPassword)
-    ]);
-    const now = getTimestamp();
-    const nextRecord = {
-      ...record,
-      encryptedSigningPrivateKey: await encryptObject(signingJwk, newPassword),
-      encryptedE2ePrivateKey: await encryptObject(e2eJwk, newPassword),
-      updatedAt: now
-    };
-    await saveMpcDeviceKey(nextRecord);
+    const deviceKeys = await getMpcDeviceKeys();
+    const deviceRecord = deviceId ? deviceKeys[deviceId] : null;
+    const wireKeyRecord = await getMpcWireStateEncryptionKey();
+    const wireStates = await getMpcWireStateList();
+    let wireKey = '';
 
-    this._deviceKeys = null;
-    await this.ensureDeviceKeys(newPassword);
+    if (wireKeyRecord) {
+      const candidates = Array.isArray(wireKeyRecord?.encryptedKeys)
+        ? wireKeyRecord.encryptedKeys
+        : [wireKeyRecord];
+      for (const candidate of candidates) {
+        try {
+          const material = await decryptObject(candidate, oldPassword);
+          if (typeof material?.key === 'string' && material.key) {
+            wireKey = material.key;
+            break;
+          }
+        } catch { /* Try the other wrapper retained by an interrupted older rotation. */ }
+      }
+      if (!wireKey) throw new Error('MPC_WIRE_STATE_KEY_PASSWORD_MISMATCH');
+    } else if (this._wireStateEncryptionPassword) {
+      wireKey = this._wireStateEncryptionPassword;
+    } else {
+      if (wireStates.some(record => record?.encryptedSnapshot)) {
+        throw new Error('MPC_WIRE_STATE_ENCRYPTION_KEY_NOT_FOUND');
+      }
+      if (!deviceRecord) return { updated: false, storageItems: {} };
+      const random = crypto.getRandomValues(new Uint8Array(32));
+      wireKey = Array.from(random, byte => byte.toString(16).padStart(2, '0')).join('');
+    }
+
+    const storageItems = {};
+    const updatedDeviceId = deviceRecord ? deviceId : '';
+    if (deviceRecord) {
+      const [signingJwk, e2eJwk] = await Promise.all([
+        decryptObject(deviceRecord.encryptedSigningPrivateKey, oldPassword),
+        decryptObject(deviceRecord.encryptedE2ePrivateKey, oldPassword)
+      ]);
+      storageItems[MpcStorageKeys.MPC_DEVICE_KEYS] = {
+        ...deviceKeys,
+        [deviceId]: {
+          ...deviceRecord,
+          encryptedSigningPrivateKey: await encryptObject(signingJwk, newPassword),
+          encryptedE2ePrivateKey: await encryptObject(e2eJwk, newPassword),
+          updatedAt: getTimestamp()
+        }
+      };
+    }
+
+    if (wireKeyRecord || deviceRecord || this._wireStateEncryptionPassword) {
+      storageItems[MpcStorageKeys.MPC_WIRE_STATE_ENCRYPTION_KEY] = await encryptObject({ key: wireKey }, newPassword);
+    }
+
+    return {
+      updated: Object.keys(storageItems).length > 0,
+      deviceId: updatedDeviceId || deviceId || '',
+      wireKey,
+      storageItems
+    };
+  }
+
+  completePasswordChange(prepared) {
+    if (!prepared?.updated) return;
+    if (prepared.deviceId) this._deviceId = prepared.deviceId;
+    this._wireStateEncryptionPassword = prepared.wireKey || '';
+    this._wireStateEncryptionKeyPersisted = Boolean(prepared.wireKey);
+    this._wireStateEncryptionKeyPromise = null;
+  }
+
+  async reencryptDeviceKeys(oldPassword, newPassword) {
+    const prepared = await this.preparePasswordChange(oldPassword, newPassword);
+    if (!prepared.updated) return { updated: false };
+    await setStorage(prepared.storageItems);
+    this.completePasswordChange(prepared);
     return { updated: true };
+  }
+
+  async _ensureWireStateEncryptionKey(password) {
+    if (!password) throw new Error('MPC_WIRE_STATE_PASSWORD_REQUIRED');
+    if (this._wireStateEncryptionPassword && this._wireStateEncryptionKeyPersisted) {
+      return this._wireStateEncryptionPassword;
+    }
+    if (this._wireStateEncryptionKeyPromise) return await this._wireStateEncryptionKeyPromise;
+    const loadKey = async () => {
+      const record = await getMpcWireStateEncryptionKey();
+      if (this._wireStateEncryptionPassword && !this._wireStateEncryptionKeyPersisted && !record) {
+        const key = this._wireStateEncryptionPassword;
+        await setMpcWireStateEncryptionKey(await encryptObject({ key }, password));
+        this._wireStateEncryptionKeyPersisted = true;
+        return key;
+      }
+      if (record) {
+        const candidates = Array.isArray(record?.encryptedKeys)
+          ? record.encryptedKeys
+          : [record];
+        for (const candidate of candidates) {
+          try {
+            const material = await decryptObject(candidate, password);
+            if (typeof material?.key === 'string' && material.key) {
+              this._wireStateEncryptionPassword = material.key;
+              this._wireStateEncryptionKeyPersisted = true;
+              return material.key;
+            }
+          } catch { /* password rotation may temporarily contain both wraps */ }
+        }
+        throw new Error('MPC_WIRE_STATE_KEY_PASSWORD_MISMATCH');
+      }
+      const random = crypto.getRandomValues(new Uint8Array(32));
+      const key = Array.from(random, byte => byte.toString(16).padStart(2, '0')).join('');
+      await setMpcWireStateEncryptionKey(await encryptObject({ key }, password));
+      this._wireStateEncryptionPassword = key;
+      this._wireStateEncryptionKeyPersisted = true;
+      return key;
+    };
+    this._wireStateEncryptionKeyPromise = loadKey();
+    try {
+      return await this._wireStateEncryptionKeyPromise;
+    } finally {
+      this._wireStateEncryptionKeyPromise = null;
+    }
   }
 
   async getAuditExportConfig() {
@@ -4300,11 +4810,9 @@ class MpcService {
 
   async _handleStreamEvent(sessionId, event) {
     if (!event) return;
-    if (event.id) {
-      this._streamCursors.set(sessionId, event.id);
-    }
     const payload = event.data || {};
     const eventType = payload?.type || event.type || 'message';
+    if (eventType === 'ping' || eventType === 'connected') return;
     const data = payload?.data ?? payload;
     const time = payload?.timestamp || getTimestamp();
 
@@ -4339,12 +4847,16 @@ class MpcService {
 
     if ((eventType === 'sign-request' || eventType === 'sign-request-completed') && data?.id) {
       const existing = await getMpcSignRequest(data.id);
-      await saveMpcSignRequest({
+      const stalePending = existing && existing.status !== 'pending' && data.status === 'pending';
+      if (!stalePending) await saveMpcSignRequest({
         ...(existing || {}),
         ...data,
         updatedAt: getTimestamp()
       });
-      if (eventType === 'sign-request' && String(data.status || '').trim().toLowerCase() === 'pending') {
+      if (!stalePending && eventType === 'sign-request-completed') {
+        await this._clearSignRequestWireState(sessionId, data.id).catch(() => null);
+      }
+      if (!stalePending && eventType === 'sign-request' && String(data.status || '').trim().toLowerCase() === 'pending') {
         await this.processPendingWireSignRequests({
           syncRemote: false,
           sessionId,
@@ -4366,12 +4878,29 @@ class MpcService {
     const message = eventType === 'message'
       ? `收到会话消息 ${data?.type || ''}`.trim()
       : `收到事件 ${eventType}`;
+    if (event.id) {
+      this._streamCursors.set(sessionId, event.id);
+      const session = await getMpcSession(sessionId).catch(() => null);
+      if (session && String(session.streamCursor || '') !== String(event.id)) {
+        await saveMpcSession({ ...session, streamCursor: String(event.id) }).catch(() => null);
+      }
+    }
     await this._appendAuditLog({
       sessionId,
       level: 'info',
       action: `event-${eventType}`,
       message,
-      time
+      time,
+      metadata: {
+        eventId: event.id || '',
+        eventType,
+        requestId: eventType.startsWith('sign-request') ? String(data?.id || '') : (
+          data?.envelope?.protocol === 'sign' ? String(data.envelope.request_id || '') : ''
+        ),
+        protocol: data?.envelope?.protocol || '',
+        status: data?.status || '',
+        round: Number.isFinite(data?.round) ? data.round : undefined
+      }
     });
   }
 
@@ -4381,11 +4910,6 @@ class MpcService {
       return null;
     }
     const protocol = String(envelope.protocol || message?.type || '').trim();
-    // Aux-info's pump begins after the offscreen worker has generated its primes.
-    // An early peer event must stay in the log until that local session is ready.
-    if (!['keygen', 'sign'].includes(protocol)) {
-      return null;
-    }
     const requestId = String(
       envelope?.request_id
       || envelope?.payload?.requestId
@@ -4396,6 +4920,52 @@ class MpcService {
       || ''
     ).trim();
     const session = await getMpcSession(sessionId);
+
+    if (protocol === 'aux-info') {
+      const walletId = String(session?.walletId || '').trim();
+      const wallet = walletId ? await getMpcWallet(walletId) : null;
+      if (!session || !wallet) return null;
+      const remoteGeneration = this._parseAuxInfoGeneration(requestId, session, wallet);
+      if (!remoteGeneration) return null;
+      const senderIndexValue = Number(envelope?.sender_index ?? message?.sender);
+      const remoteSenderIndex = Number.isInteger(senderIndexValue) ? senderIndexValue : -1;
+      const continuation = await this._maybeContinueAuxInfoForWallet({
+        session,
+        wallet,
+        remoteGeneration,
+        remoteSenderIndex
+      }).catch((error) => {
+        void this._appendAuditLog({
+          sessionId,
+          level: 'warn',
+          action: 'wire-aux-info-remote-trigger-failed',
+          message: error?.message || 'MPC aux-info remote trigger failed',
+          metadata: { requestId, remoteGeneration, remoteSenderIndex }
+        });
+        return null;
+      });
+      if (continuation && !continuation.resumed) {
+        await this._appendAuditLog({
+          sessionId,
+          level: 'info',
+          action: 'wire-aux-info-remote-triggered',
+          message: '收到对端 Aux-info 消息，已自动继续签名材料准备',
+          metadata: { requestId, remoteGeneration, remoteSenderIndex }
+        }).catch(() => null);
+      }
+      return continuation;
+    }
+
+    // Keygen/sign messages can be ticked directly. Aux-info is handled above
+    // because it must first start or resume the local protocol session.
+    if (!['keygen', 'sign'].includes(protocol)) {
+      return null;
+    }
+    if (protocol === 'sign') {
+      if (!envelope.request_id || envelope.session_id !== sessionId) return null;
+      const request = await getMpcSignRequest(requestId);
+      if (request?.sessionId !== sessionId || request.status !== 'pending') return null;
+    }
     if (protocol === 'keygen' && session) {
       const hasLocalState = await this._hasWireSessionAdapterForLocalParticipant(session, protocol);
       if (!hasLocalState) {
@@ -4424,7 +4994,10 @@ class MpcService {
       action: entry?.action || 'event',
       message: entry?.message || '',
       sessionId: entry?.sessionId || '',
-      time: entry?.time || now
+      time: entry?.time || now,
+      ...(entry?.metadata && typeof entry.metadata === 'object' && !Array.isArray(entry.metadata)
+        ? { metadata: entry.metadata }
+        : {})
     };
     await appendMpcAuditLog(record);
 

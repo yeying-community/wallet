@@ -171,10 +171,9 @@ chrome.runtime.onStartup.addListener(() => {
   console.log('🚀 Extension startup');
 });
 
-// Aux-info wall-clock watchdog. Each tick reconverges any aux-info `running`
-// wallets whose deadline elapsed without a live pump (e.g. after a Service
-// Worker restart) and triggers a generational retry via the service. The
-// alarm name is hardcoded here and mirrored in `mpc-service.js`.
+// Aux-info wall-clock watchdog. Each tick records overdue attempts. Protocol
+// retries wait until the wallet unlock hook supplies the password needed to
+// sign coordinator actions. The alarm name is mirrored in `mpc-service.js`.
 chrome?.alarms?.onAlarm?.addListener?.((alarm) => {
   if (!alarm || alarm.name !== 'mpc-aux-info-watchdog') return;
   mpcService._recoverStaleAuxInfoSessions().catch((error) => {

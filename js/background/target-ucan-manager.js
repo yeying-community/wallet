@@ -1,3 +1,4 @@
+import { ethers } from '../../lib/ethers-6.16.esm.min.js';
 import { signMessage } from '../chain/signing-service.js';
 import {
   getUserSetting,
@@ -33,6 +34,44 @@ export function resolveTargetUcanAudience({ endpoint, explicitAudience = '', sto
     || (isLocalEndpoint(endpoint) ? endpointAudience : '')
     || String(storedAudience || '').trim()
     || endpointAudience;
+}
+
+/**
+ * Recover the actual SIWE signer from a cached UCAN token and compare it with
+ * the root proof's declared issuer. The node rejects tokens whose declared
+ * root issuer does not match the recovered signature address, so the wallet
+ * must not silently reuse such a cache entry.
+ */
+export function inspectUcanRootProof(value) {
+  const payload = decodeJwtPayload(value);
+  const proof = Array.isArray(payload?.prf) ? payload.prf[0] : null;
+  const root = proof?.type === 'siwe' ? proof : null;
+  const message = String(root?.siwe?.message || '');
+  const signature = String(root?.siwe?.signature || '');
+  const declaredIssuer = String(root?.iss || '').trim().toLowerCase();
+  if (!message || !signature) {
+    return { valid: false, reason: 'missing-root-proof', signer: '', declaredIssuer };
+  }
+  try {
+    const signer = ethers.verifyMessage(message, signature).toLowerCase();
+    const recoveredIssuer = `did:pkh:eth:${signer}`;
+    const valid = !declaredIssuer || declaredIssuer === recoveredIssuer;
+    return {
+      valid,
+      reason: valid ? '' : 'root-issuer-mismatch',
+      signer,
+      declaredIssuer
+    };
+  } catch {
+    return { valid: false, reason: 'invalid-root-signature', signer: '', declaredIssuer };
+  }
+}
+
+export function isUcanRootProofSignedBy(value, expectedAddress) {
+  const expected = String(expectedAddress || '').trim().toLowerCase();
+  if (!expected) return true;
+  const inspected = inspectUcanRootProof(value);
+  return inspected.valid && inspected.signer === expected;
 }
 
 export async function ensureTargetUcanToken(options = {}) {
@@ -87,12 +126,14 @@ export async function ensureTargetUcanToken(options = {}) {
   const payloadAud = String(payload?.aud || '').trim();
   const payloadCap = Array.isArray(payload?.cap) ? payload.cap[0] : null;
   const issuerMatchesTarget = !expectedIssuerAddress || storedIssuer === expectedIssuerAddress;
+  const rootSignerMatchesTarget = !expectedIssuerAddress || isUcanRootProofSignedBy(storedToken, expectedIssuerAddress);
   const tokenMatchesTarget = Boolean(
     storedToken &&
     payloadAud === audience &&
     String(payloadCap?.resource || payloadCap?.with || '').trim() === resource &&
     String(payloadCap?.action || payloadCap?.can || '').trim() === action &&
-    issuerMatchesTarget
+    issuerMatchesTarget &&
+    rootSignerMatchesTarget
   );
 
   if (!forceRefresh && tokenMatchesTarget && !isUcanExpiringSoon(storedToken)) {
@@ -145,6 +186,12 @@ export async function ensureTargetUcanToken(options = {}) {
 
   const normalizedToken = normalizeBearerToken(token);
   const issuerAddress = (normalizeAddressForFamily(account.address, account.namespace) || String(account.address || '')).toLowerCase();
+  if (expectedIssuerAddress) {
+    const generatedRoot = inspectUcanRootProof(normalizedToken);
+    if (!generatedRoot.valid || generatedRoot.signer !== expectedIssuerAddress) {
+      throw new Error('当前签名账户的私钥与地址不一致，请重新导入该钱包账户');
+    }
+  }
   await updateUserSettings({
     [audienceSettingKey]: audience,
     [resourceSettingKey]: resource,

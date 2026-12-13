@@ -895,12 +895,19 @@
 }
 
 .settings-section-toggle {
+  /* 隐藏 checkbox 用绝对定位时必须有锚点。否则浏览器在 checkbox 获得焦点时
+     会按它的未滚动布局位置去滚动根文档，导致固定 600px 的弹窗整体上移、
+     底部露出白板。 */
+  position: relative;
   margin: 0;
   flex: 0 0 auto;
 }
 
 .settings-section-toggle input[type='checkbox'] {
   position: absolute;
+  top: 0;
+  left: 0;
+  margin: 0;
   opacity: 0;
   width: 1px;
   height: 1px;
