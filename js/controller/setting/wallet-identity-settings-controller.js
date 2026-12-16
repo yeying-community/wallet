@@ -241,8 +241,14 @@ export class WalletIdentitySettingsController {
         }
       }
     } catch { state = ''; }
+    const pendingEmailState = account?.address
+      ? this.loadEmailVerificationState(this.endpoint(), account.address)
+      : null;
+    if (state !== VERIFICATION_STATE_COMPLETE && pendingEmailState?.verificationId) {
+      state = VERIFICATION_STATE_PENDING_EMAIL;
+    }
     const pending = state === VERIFICATION_STATE_PENDING_EMAIL;
-    const expired = pending && hasExpiredEmailVerification(this.loadEmailVerificationState(this.endpoint(), account?.address));
+    const expired = pending && hasExpiredEmailVerification(pendingEmailState);
     const complete = state === VERIFICATION_STATE_COMPLETE;
     const statusIcon = document.getElementById('walletIdentityStatusIcon');
     const detailsButton = document.getElementById('viewWalletIdentityBtn');
@@ -257,7 +263,9 @@ export class WalletIdentitySettingsController {
       this.setStatus('');
     } else if (pending) {
       this.setIdentityStatusIcon(statusIcon, 'pending', '验证进行中');
-      this.setStatus(expired ? '验证码已过期，请重新发送。' : `钱包控制权已确认，但邮箱尚未验证。请继续验证，钱包：${this.formatWalletAddress(account?.address)}`);
+      this.setStatus(expired
+        ? '验证码已过期，请重新发送。'
+        : `验证码已发送至 ${pendingEmailState?.email || '验证邮箱'}。切换到 Gmail 查收后，重新打开钱包并点击“继续验证”输入验证码，无需重新申请。钱包：${this.formatWalletAddress(account?.address)}`);
     } else {
       this.setIdentityStatusIcon(statusIcon, 'pending', '待验证');
       this.setStatus('');
@@ -545,7 +553,17 @@ export class WalletIdentitySettingsController {
     this.selectedIdentityAddress = document.getElementById('walletIdentityAddressSelect')?.value || '';
     const state = document.getElementById('walletIdentityVerifyBtn')?.dataset.state || 'none';
     if (state === VERIFICATION_STATE_COMPLETE) return this.changeWalletIdentity();
-    if (state === VERIFICATION_STATE_PENDING_EMAIL) return this.continueEmailVerification();
+    // The extension action popup is destroyed when the user switches to Gmail.
+    // Its rendered button state can therefore be stale when it is reopened. The
+    // persisted verification transaction is authoritative and must be resumed
+    // before considering a new identity verification.
+    const endpoint = this.endpoint();
+    const account = await this.wallet.getCurrentAccount();
+    const address = this.selectedIdentityAddress || account?.address;
+    const pending = this.loadEmailVerificationState(endpoint, address);
+    if (state === VERIFICATION_STATE_PENDING_EMAIL || pending?.verificationId) {
+      return this.continueEmailVerification(address);
+    }
     return this.startIdentityVerification();
   }
 
@@ -580,6 +598,21 @@ export class WalletIdentitySettingsController {
 
   async startIdentityVerification() {
     try {
+      // Also guard the lower-level entry point so a stale UI or a repeated
+      // click cannot create another email challenge while one is still active.
+      const endpoint = this.endpoint();
+      const currentAccount = await this.wallet.getCurrentAccount();
+      const address = this.selectedIdentityAddress || currentAccount?.address;
+      const pending = this.loadEmailVerificationState(endpoint, address);
+      if (pending?.verificationId) {
+        if (hasExpiredEmailVerification(pending)) {
+          await this.openIdentityEdit(pending);
+        } else {
+          await this.finishEmailVerification(endpoint, address, pending);
+        }
+        await this.renderIdentityVerificationAction();
+        return;
+      }
       await this.openIdentityEdit();
     } catch (error) {
       this.setStatus(`验证未完成：${error.message || '未知错误'}`);
@@ -689,7 +722,11 @@ export class WalletIdentitySettingsController {
   }
 
   async promptVerificationCode() {
-    const value = await this.promptIdentityInput({ title: '输入验证码', hint: '验证码已发送到验证邮箱。', label: '6 位验证码', placeholder: '123456', inputMode: 'numeric', pattern: '\\d{6}' });
+    const value = await this.promptIdentityInput({
+      title: '输入验证码',
+      hint: '验证码已发送到验证邮箱。切换到 Gmail 查收后，重新打开钱包并点击“继续验证”即可接着输入，无需重新申请验证码。',
+      label: '6 位验证码', placeholder: '123456', inputMode: 'numeric', pattern: '\\d{6}'
+    });
     if (value === null) return '';
     const code = String(value || '').trim();
     if (!/^\d{6}$/.test(code)) throw new Error('请输入 6 位验证码');
@@ -889,14 +926,15 @@ export class WalletIdentitySettingsController {
       || (message.includes('duplicate key value') && message.includes('identity_account_link'));
   }
 
-  async continueEmailVerification() {
+  async continueEmailVerification(addressOverride = '') {
     try {
       const endpoint = this.endpoint();
       const account = await this.wallet.getCurrentAccount();
-      const state = this.loadEmailVerificationState(endpoint, account?.address);
+      const address = addressOverride || account?.address;
+      const state = this.loadEmailVerificationState(endpoint, address);
       let completed = false;
       if (state?.verificationId) {
-        completed = await this.finishEmailVerification(endpoint, account.address, state);
+        completed = await this.finishEmailVerification(endpoint, address, state);
       } else {
         await this.openIdentityEdit();
       }

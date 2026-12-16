@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createDocument, createElement } from './_helpers/dom-stub.js';
 import { AccountListController } from '../js/controller/account/account-list-controller.js';
+import { TIMEOUTS } from '../js/config/timeout-config.js';
 
 test('钱包列表先展示本地钱包，不等待 MPC 邀请服务响应', async () => {
   const { document, elements } = createDocument({ walletList: { tagName: 'div' } });
@@ -101,7 +102,7 @@ test('账户管理把 rounds 的 MPC 钱包展示为密钥生成中', () => {
   }
 });
 
-test('账户管理把 keygen completed 且尚未启动 Aux-info 的 MPC 钱包展示为等待签名准备', () => {
+test('账户管理把 keygen completed 且尚未启动 Aux-info 的 MPC 钱包展示为创建中', () => {
   const { document, elements } = createDocument({ walletList: { tagName: 'div' } });
   globalThis.document = document;
   try {
@@ -117,7 +118,7 @@ test('账户管理把 keygen completed 且尚未启动 Aux-info 的 MPC 钱包�
       accounts: [],
     }]);
 
-    assert.match(elements.walletList.innerHTML, /门限 2 \/ 2 · 等待签名准备/);
+    assert.match(elements.walletList.innerHTML, /门限 2 \/ 2 · 创建中/);
     assert.doesNotMatch(elements.walletList.innerHTML, /签名启用中/);
   } finally {
     delete globalThis.document;
@@ -217,13 +218,12 @@ test('待接受 MPC 邀请详情图标打开邀请详情', () => {
     walletList: { tagName: 'div' },
     mpcWalletDetailName: { tagName: 'h3' },
     mpcWalletDetailStatus: { tagName: 'div' },
-    mpcWalletDetailSigningStatus: { tagName: 'div' },
     mpcWalletDetailAddress: { tagName: 'div' },
     mpcWalletDetailThreshold: { tagName: 'div' },
     mpcWalletDetailParticipants: { tagName: 'div' },
     mpcWalletDetailSessions: { tagName: 'div' },
     cancelMpcWalletCreationBtn: { tagName: 'button', _classes: 'hidden' },
-    prepareMpcWalletSigningBtn: { tagName: 'button', _classes: 'hidden' },
+    continueMpcWalletCreationBtn: { tagName: 'button', _classes: 'hidden' },
   });
   globalThis.document = document;
   try {
@@ -247,7 +247,6 @@ test('待接受 MPC 邀请详情图标打开邀请详情', () => {
     assert.equal(elements.accountsPage.classList.contains('hidden'), true);
     assert.equal(elements.mpcWalletDetailName.textContent, 'mcp10');
     assert.equal(elements.mpcWalletDetailStatus.textContent, '待接受邀请');
-    assert.equal(elements.mpcWalletDetailSigningStatus.textContent, '不可签名');
     assert.equal(elements.mpcWalletDetailThreshold.textContent, '2 / 2');
     assert.match(elements.mpcWalletDetailParticipants.innerHTML, /mpc-participants-list/);
     assert.match(elements.mpcWalletDetailParticipants.innerHTML, /mpc-participant-item/);
@@ -328,13 +327,12 @@ test('MPC 钱包详情只请求并展示当前钱包的会话', async () => {
     walletList: { tagName: 'div' },
     mpcWalletDetailName: { tagName: 'h3' },
     mpcWalletDetailStatus: { tagName: 'div' },
-    mpcWalletDetailSigningStatus: { tagName: 'div' },
     mpcWalletDetailAddress: { tagName: 'div' },
     mpcWalletDetailThreshold: { tagName: 'div' },
     mpcWalletDetailParticipants: { tagName: 'div' },
     mpcWalletDetailSessions: { tagName: 'div' },
     cancelMpcWalletCreationBtn: { tagName: 'button', _classes: 'hidden' },
-    prepareMpcWalletSigningBtn: { tagName: 'button', _classes: 'hidden' },
+    continueMpcWalletCreationBtn: { tagName: 'button', _classes: 'hidden' },
   });
   globalThis.document = document;
   const requestedWalletIds = [];
@@ -378,7 +376,6 @@ test('MPC 钱包详情只请求并展示当前钱包的会话', async () => {
     assert.equal(elements.accountsPage.classList.contains('hidden'), true);
     assert.equal(elements.mpcWalletDetailName.textContent, '家庭金库');
     assert.equal(elements.mpcWalletDetailStatus.textContent, '已完成');
-    assert.equal(elements.mpcWalletDetailSigningStatus.textContent, '可签名');
     assert.equal(elements.mpcWalletDetailAddress.textContent, '0x1111111111111111111111111111111111111111');
     assert.equal(elements.mpcWalletDetailThreshold.textContent, '2 / 3');
     assert.equal(elements.cancelMpcWalletCreationBtn.classList.contains('hidden'), true);
@@ -389,17 +386,16 @@ test('MPC 钱包详情只请求并展示当前钱包的会话', async () => {
   }
 });
 
-test('MPC 钱包详情把签名材料缺失展示为短状态', () => {
+test('MPC 钱包详情在签名材料缺失时仍显示创建中', () => {
   const { document, elements } = createDocument({
     mpcWalletDetailName: { tagName: 'h3' },
     mpcWalletDetailStatus: { tagName: 'div' },
-    mpcWalletDetailSigningStatus: { tagName: 'div' },
     mpcWalletDetailAddress: { tagName: 'div' },
     mpcWalletDetailThreshold: { tagName: 'div' },
     mpcWalletDetailParticipants: { tagName: 'div' },
     mpcWalletDetailSessions: { tagName: 'div' },
     cancelMpcWalletCreationBtn: { tagName: 'button', _classes: 'hidden' },
-    prepareMpcWalletSigningBtn: { tagName: 'button', _classes: 'hidden' },
+    continueMpcWalletCreationBtn: { tagName: 'button', _classes: 'hidden' },
   });
   globalThis.document = document;
   try {
@@ -416,9 +412,8 @@ test('MPC 钱包详情把签名材料缺失展示为短状态', () => {
       participants: ['0x1', '0x2'],
     }, []);
 
-    assert.equal(elements.mpcWalletDetailStatus.textContent, '等待签名准备');
-    assert.equal(elements.mpcWalletDetailSigningStatus.textContent, '准备中');
-    assert.equal(elements.prepareMpcWalletSigningBtn.classList.contains('hidden'), false);
+    assert.equal(elements.mpcWalletDetailStatus.textContent, '创建中');
+    assert.equal(elements.continueMpcWalletCreationBtn.classList.contains('hidden'), true);
   } finally {
     delete globalThis.document;
   }
@@ -477,7 +472,6 @@ test('MPC 钱包账户行点击打开账户详情，右上角 MPC 请求图标�
     mpcWalletSignRequestsList: { tagName: 'div' },
     mpcWalletDetailName: { tagName: 'h3' },
     mpcWalletDetailStatus: { tagName: 'div' },
-    mpcWalletDetailSigningStatus: { tagName: 'div' },
     mpcWalletDetailAddress: { tagName: 'div' },
     mpcWalletDetailThreshold: { tagName: 'div' },
     mpcWalletDetailParticipants: { tagName: 'div' },
@@ -667,19 +661,18 @@ test('账户管理可从 MPC 钱包卡片删除已生成地址但不可用的钱
   }
 });
 
-test('重试 MPC 签名准备会调用钱包操作并刷新详情', async () => {
+test('继续创建 MPC 钱包会调用钱包操作并刷新详情', async () => {
   const { document } = createDocument({
     walletList: { tagName: 'div' },
     mpcWalletDetailPage: { tagName: 'div', _classes: 'page' },
     mpcWalletDetailName: { tagName: 'h3' },
     mpcWalletDetailStatus: { tagName: 'div' },
-    mpcWalletDetailSigningStatus: { tagName: 'div' },
     mpcWalletDetailAddress: { tagName: 'div' },
     mpcWalletDetailThreshold: { tagName: 'div' },
     mpcWalletDetailParticipants: { tagName: 'div' },
     mpcWalletDetailSessions: { tagName: 'div' },
     cancelMpcWalletCreationBtn: { tagName: 'button', _classes: 'hidden' },
-    prepareMpcWalletSigningBtn: { tagName: 'button', _classes: 'hidden' },
+    continueMpcWalletCreationBtn: { tagName: 'button', _classes: 'hidden' },
     globalWaitingOverlay: { tagName: 'div', _classes: 'hidden' },
     globalToast: { tagName: 'div' },
   });
@@ -726,7 +719,7 @@ test('重试 MPC 签名准备会调用钱包操作并刷新详情', async () => 
       participants: ['0x1', '0x2'],
     });
 
-    await controller.handlePrepareMpcWalletSigning();
+    await controller.handleContinueMpcWalletCreation();
 
     assert.deepEqual(prepareInput, {
       walletId: 'mpc-1',
@@ -739,25 +732,24 @@ test('重试 MPC 签名准备会调用钱包操作并刷新详情', async () => 
       options: { localOnly: true },
     });
     assert.doesNotMatch(document.getElementById('globalToast').textContent, /MPC 会话加载失败/);
-    assert.match(document.getElementById('globalToast').textContent, /MPC 钱包签名能力已就绪/);
+    assert.match(document.getElementById('globalToast').textContent, /MPC 钱包创建完成，可以签名/);
   } finally {
     delete globalThis.document;
   }
 });
 
-test('重试 MPC 签名准备超时时不会让等待层一直阻塞', async () => {
+test('继续创建 MPC 钱包超时时不会让等待层一直阻塞', async () => {
   const { document, elements } = createDocument({
     walletList: { tagName: 'div' },
     mpcWalletDetailPage: { tagName: 'div', _classes: 'page' },
     mpcWalletDetailName: { tagName: 'h3' },
     mpcWalletDetailStatus: { tagName: 'div' },
-    mpcWalletDetailSigningStatus: { tagName: 'div' },
     mpcWalletDetailAddress: { tagName: 'div' },
     mpcWalletDetailThreshold: { tagName: 'div' },
     mpcWalletDetailParticipants: { tagName: 'div' },
     mpcWalletDetailSessions: { tagName: 'div' },
     cancelMpcWalletCreationBtn: { tagName: 'button', _classes: 'hidden' },
-    prepareMpcWalletSigningBtn: { tagName: 'button', _classes: 'hidden' },
+    continueMpcWalletCreationBtn: { tagName: 'button', _classes: 'hidden' },
     globalWaitingOverlay: { tagName: 'div', _classes: 'hidden' },
     globalToast: { tagName: 'div' },
   });
@@ -790,10 +782,10 @@ test('重试 MPC 签名准备超时时不会让等待层一直阻塞', async () 
       participants: ['0x1', '0x2'],
     });
 
-    await controller.handlePrepareMpcWalletSigning();
+    await controller.handleContinueMpcWalletCreation();
 
     assert.equal(elements.globalWaitingOverlay.classList.contains('hidden'), true);
-    assert.match(elements.globalToast.textContent, /签名准备已启动/);
+    assert.match(elements.globalToast.textContent, /尚未收到继续创建的确认/);
   } finally {
     globalThis.setTimeout = originalSetTimeout;
     delete globalThis.document;
@@ -867,7 +859,7 @@ test('拒绝未接受 MPC 邀请会忽略邀请并刷新列表', async () => {
   }
 });
 
-test('账户管理把 Aux-info 失败展示为签名准备失败，而不是一直准备中', () => {
+test('账户管理把 Aux-info 失败展示为创建失败，可继续创建，而不是一直准备中', () => {
   const { document, elements } = createDocument({ walletList: { tagName: 'div' } });
   globalThis.document = document;
   try {
@@ -886,8 +878,8 @@ test('账户管理把 Aux-info 失败展示为签名准备失败，而不是一�
       accounts: [],
     }]);
 
-    assert.match(elements.walletList.innerHTML, /签名准备失败/);
-    assert.doesNotMatch(elements.walletList.innerHTML, /签名准备中/);
+    assert.match(elements.walletList.innerHTML, /创建失败，可继续创建/);
+    assert.doesNotMatch(elements.walletList.innerHTML, /创建中/);
   } finally {
     delete globalThis.document;
   }
@@ -950,6 +942,88 @@ test('MPC 请求列表统一展示签名请求并给出等待卡点', async () =
   }
 });
 
+test('协调器与审计查询挂起时先显示本地 MPC 记录，超时后可重试并更新已打开的详情', async (t) => {
+  const { document, elements } = createDocument({
+    mpcWalletSignRequestsList: { tagName: 'div' },
+    mpcWalletSignRequestDetailPage: { tagName: 'div', _classes: 'page hidden' },
+    mpcSignRequestStatus: { tagName: 'div' }
+  });
+  globalThis.document = document;
+  t.after(() => { delete globalThis.document; });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = new Promise(() => {});
+  const request = { id: 'cached', walletId: 'w', sessionId: 's', status: 'pending' };
+  const sessions = [{ id: 's', walletId: 'w', type: 'keygen', status: 'created' }];
+  const wallet = {
+    listMpcSignRequests: async ({ localOnly }) => localOnly ? { items: [request] } : pending,
+    getMpcSessions: async (_, { localOnly }) => localOnly ? { sessions } : pending,
+    getMpcAuditLogs: () => pending
+  };
+  const controller = new AccountListController({ wallet });
+  controller.activeMpcWalletId = 'w';
+  const loading = controller.loadMpcWalletSignRequests();
+  await new Promise(resolve => setImmediate(resolve));
+  const list = elements.mpcWalletSignRequestsList;
+  assert.match(list.innerHTML, /cached/);
+  assert.match(list.innerHTML, /session:s/);
+  assert.doesNotMatch(list.innerHTML, /正在加载/);
+  t.mock.timers.tick(TIMEOUTS.MPC_HISTORY);
+  await loading;
+  assert.match(list.innerHTML, /重试/);
+  assert.match(list.innerHTML, /cached/);
+  controller.openMpcWalletSignRequestDetail('cached');
+  assert.equal(elements.mpcSignRequestStatus.textContent, '等待参与方');
+  wallet.listMpcSignRequests = async ({ localOnly }) => ({
+    items: [localOnly ? request : { ...request, status: 'completed' }]
+  });
+  wallet.getMpcSessions = async () => ({ sessions });
+  wallet.getMpcAuditLogs = async () => ({ logs: [] });
+  const refreshed = await controller.loadMpcWalletSignRequests();
+  assert.equal(refreshed.length, 2);
+  assert.equal(elements.mpcSignRequestStatus.textContent, '已完成');
+  assert.doesNotMatch(list.innerHTML, /重试/);
+});
+
+test('MPC 请求没有缓存且查询超时时显示重试提示，成功返回空列表才显示暂无请求', async (t) => {
+  const { document, elements } = createDocument({ mpcWalletSignRequestsList: { tagName: 'div' } });
+  globalThis.document = document;
+  t.after(() => { delete globalThis.document; });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const wallet = { listMpcSignRequests: () => new Promise(() => {}) };
+  const controller = new AccountListController({ wallet });
+  controller.activeMpcWalletId = 'empty';
+  const loading = controller.loadMpcWalletSignRequests();
+  t.mock.timers.tick(TIMEOUTS.MPC_HISTORY);
+  await loading;
+  assert.match(elements.mpcWalletSignRequestsList.innerHTML, /重试/);
+  assert.doesNotMatch(elements.mpcWalletSignRequestsList.innerHTML, /正在加载|暂无 MPC 请求/);
+  wallet.listMpcSignRequests = async () => ({ items: [] });
+  await controller.loadMpcWalletSignRequests();
+  assert.match(elements.mpcWalletSignRequestsList.innerHTML, /暂无 MPC 请求/);
+});
+
+test('MPC 请求切换钱包时清空旧列表，同一钱包较早的刷新结果不能覆盖最新结果', async (t) => {
+  const { document, elements } = createDocument({ mpcWalletSignRequestsList: { tagName: 'div' } });
+  globalThis.document = document;
+  t.after(() => { delete globalThis.document; });
+  const delayed = Promise.withResolvers();
+  const wallet = { listMpcSignRequests: async ({ walletId }) => ({ items: [{ id: 'previous', walletId }] }) };
+  const controller = new AccountListController({ wallet });
+  controller.activeMpcWalletId = 'a';
+  await controller.loadMpcWalletSignRequests();
+  controller.activeMpcWalletId = 'b';
+  wallet.listMpcSignRequests = () => delayed.promise;
+  const loading = controller.loadMpcWalletSignRequests();
+  assert.doesNotMatch(elements.mpcWalletSignRequestsList.innerHTML, /previous/);
+  await new Promise(resolve => setImmediate(resolve));
+  wallet.listMpcSignRequests = async () => ({ items: [{ id: 'latest', walletId: 'b' }] });
+  await controller.loadMpcWalletSignRequests();
+  delayed.resolve({ items: [{ id: 'stale', walletId: 'b' }] });
+  await loading;
+  assert.match(elements.mpcWalletSignRequestsList.innerHTML, /latest/);
+  assert.doesNotMatch(elements.mpcWalletSignRequestsList.innerHTML, /stale|previous/);
+});
+
 test('MPC 请求页会加载所有分页而不是静默截断到第一页', async () => {
   const { document, elements } = createDocument({
     mpcWalletSignRequestsList: { tagName: 'div' }
@@ -959,7 +1033,8 @@ test('MPC 请求页会加载所有分页而不是静默截断到第一页', asyn
   try {
     const controller = new AccountListController({
       wallet: {
-        listMpcSignRequests: async ({ page, pageSize }) => {
+        listMpcSignRequests: async ({ page, pageSize, localOnly }) => {
+          if (localOnly) return { items: [] };
           calls.push({ page, pageSize });
           const total = 101;
           const start = (page - 1) * pageSize;
@@ -1109,7 +1184,7 @@ test('MPC 请求列表统一展示创建、刷新、签名等操作，并写明�
     controller.openMpcWalletSignRequestDetail('session:keygen-1');
     assert.equal(elements.mpcSignRequestType.textContent, '创建 MPC 钱包');
     assert.equal(elements.mpcSignRequestRound.textContent, '第 2 轮');
-    assert.match(elements.mpcSignRequestCurrentState.textContent, /第 2 轮/);
+    assert.match(elements.mpcSignRequestCurrentState.textContent, /正在完成钱包安全配置/);
     assert.match(elements.mpcSignRequestTimeline.innerHTML, /参与方已登记/);
     assert.match(elements.mpcSignRequestTimeline.innerHTML, /已推进到第 2 轮/);
   } finally {
@@ -1225,6 +1300,158 @@ test('MPC 请求详情使用协调器时间线并按 requestId 隔离同一会�
     assert.doesNotMatch(timeline, /Keygen 会话状态更新/);
     assert.doesNotMatch(timeline, /当前状态/);
     assert.ok(timeline.includes(controller.formatMpcSignRequestTime('2026-05-01T10:00:04.000Z')));
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+test('创建请求包含安全配置，在可签名前不展示完成，失败时只在创建时间线提供继续创建', () => {
+  const { document, elements } = createDocument({
+    mpcSignRequestStatus: {}, mpcSignRequestCurrentState: {}, mpcSignRequestCompletedAt: {},
+    mpcSignRequestTimeline: {}, continueMpcWalletCreationBtn: { tagName: 'button', _classes: 'hidden' }
+  });
+  globalThis.document = document;
+  try {
+    const controller = new AccountListController({ wallet: {} });
+    controller.activeMpcWalletId = 'creation-wallet';
+    const wallet = { id: 'creation-wallet', address: '0x123', signingStatus: 'unavailable', auxInfoStatus: 'running', auxInfoGeneration: 8 };
+    controller.mpcWalletsById.set(wallet.id, wallet);
+    const session = { id: 'creation-session', walletId: wallet.id, type: 'keygen', status: 'completed', updatedAt: 1000 };
+    const build = () => ({ ...controller.buildMpcRequestFromSession(session), timelineEvents: [
+      { action: 'wire-keygen-completed', message: '密钥生成已完成', time: 900 },
+      { action: 'wire-aux-info-started', metadata: { generation: 8 }, time: 1000 }
+    ] });
+    const running = build();
+    assert.equal(running.status, 'creation_finalizing');
+    controller.renderMpcWalletSignRequestDetail(running);
+    assert.equal(elements.mpcSignRequestStatus.textContent, '创建中');
+    assert.equal(elements.mpcSignRequestCompletedAt.textContent, '-');
+    assert.match(elements.mpcSignRequestTimeline.innerHTML, /第 8 次尝试/);
+    assert.match(elements.mpcSignRequestTimeline.innerHTML, /完成钱包安全配置/);
+    assert.doesNotMatch(elements.mpcSignRequestTimeline.innerHTML, /请求已完成|钱包创建完成|签名准备/);
+    assert.equal(elements.continueMpcWalletCreationBtn.classList.contains('hidden'), true);
+
+    wallet.auxInfoStatus = 'failed';
+    wallet.signingUnavailableReason = 'Signature timestamp expired';
+    const failed = build();
+    controller.renderMpcWalletSignRequestDetail(failed);
+    assert.equal(failed.status, 'creation_failed');
+    assert.equal(elements.mpcSignRequestStatus.textContent, '创建失败');
+    assert.match(elements.mpcSignRequestCurrentState.textContent, /请求已过期/);
+    assert.equal(elements.continueMpcWalletCreationBtn.classList.contains('hidden'), false);
+    assert.equal(elements.mpcSignRequestCompletedAt.textContent, '-');
+
+    wallet.auxInfoStatus = 'completed';
+    wallet.signingStatus = 'available';
+    wallet.auxInfoCompletedAt = 2000;
+    const completed = build();
+    controller.renderMpcWalletSignRequestDetail(completed);
+    assert.equal(completed.status, 'completed');
+    assert.equal(completed.completedAt, 2000);
+    assert.match(elements.mpcSignRequestTimeline.innerHTML, /钱包创建完成/);
+    assert.equal(elements.continueMpcWalletCreationBtn.classList.contains('hidden'), true);
+    const sign = controller.buildMpcRequestFromSession({ ...session, type: 'sign' });
+    assert.equal(sign.status, 'completed');
+  } finally { delete globalThis.document; }
+});
+
+test('继续创建超时后保留单次操作，后续失败可见并恢复按钮', async () => {
+  const { document, elements } = createDocument({
+    globalToast: {}, globalWaitingOverlay: { _classes: 'hidden' },
+    continueMpcWalletCreationBtn: { tagName: 'button' }
+  });
+  globalThis.document = document;
+  const originalTimeout = TIMEOUTS.MPC_HISTORY;
+  TIMEOUTS.MPC_HISTORY = 5;
+  let resolve;
+  let calls = 0;
+  try {
+    const controller = new AccountListController({
+      wallet: { prepareMpcWalletSigning: () => { calls++; return new Promise(done => { resolve = done; }); } },
+      promptPassword: async () => 'password123'
+    });
+    controller.activeMpcWalletId = 'retry-wallet';
+    controller.mpcWalletsById.set('retry-wallet', { id: 'retry-wallet' });
+    controller.refreshMpcWalletDetail = async () => {};
+    controller.loadWalletList = async () => {};
+    await controller.handleContinueMpcWalletCreation();
+    assert.match(elements.globalToast.textContent, /尚未收到继续创建的确认/);
+    assert.equal(elements.globalToast.classList.contains('success'), false);
+    assert.equal(elements.continueMpcWalletCreationBtn.disabled, true);
+    await controller.handleContinueMpcWalletCreation();
+    assert.equal(calls, 1);
+    resolve({ success: false, error: 'Signature timestamp expired' });
+    await new Promise(done => setImmediate(done));
+    assert.match(elements.globalToast.textContent, /请求已过期/);
+    assert.equal(elements.continueMpcWalletCreationBtn.disabled, false);
+    assert.equal(controller.mpcCreationRetries.size, 0);
+  } finally { TIMEOUTS.MPC_HISTORY = originalTimeout; delete globalThis.document; }
+});
+
+test('继续创建的延迟结果不会覆盖另一个钱包的页面', async () => {
+  const { document, elements } = createDocument({ globalToast: {} });
+  globalThis.document = document;
+  const originalTimeout = TIMEOUTS.MPC_HISTORY;
+  TIMEOUTS.MPC_HISTORY = 5;
+  let resolve;
+  try {
+    const controller = new AccountListController({
+      wallet: { prepareMpcWalletSigning: () => new Promise(done => { resolve = done; }) },
+      promptPassword: async () => 'password123'
+    });
+    controller.activeMpcWalletId = 'retry-wallet';
+    controller.mpcWalletsById.set('retry-wallet', { id: 'retry-wallet' });
+    controller.refreshMpcWalletDetail = async () => { throw new Error('stale refresh'); };
+    await controller.handleContinueMpcWalletCreation();
+    controller.activeMpcWalletId = 'another-wallet';
+    elements.globalToast.textContent = 'another wallet';
+    resolve({ success: false, error: 'late error' });
+    await new Promise(done => setImmediate(done));
+    assert.equal(elements.globalToast.textContent, 'another wallet');
+    assert.equal(controller.mpcCreationRetries.size, 0);
+  } finally { TIMEOUTS.MPC_HISTORY = originalTimeout; delete globalThis.document; }
+});
+
+test('已有地址和 active 协议状态仍需签名就绪才能显示创建完成', () => {
+  const controller = new AccountListController({ wallet: {} });
+  const wallet = { id: 'w', address: '0x1', status: 'active', auxInfoStatus: 'completed', signingStatus: 'unavailable' };
+  controller.mpcWalletsById.set('w', wallet);
+  assert.equal(controller.getMpcWalletStatusText(wallet), '创建中');
+  assert.equal(controller.buildMpcRequestFromSession({ id: 's', walletId: 'w', status: 'active' }).status, 'creation_finalizing');
+  wallet.signingUnavailableReason = 'MPC_AUX_INFO_IDLE_TIMEOUT';
+  assert.equal(controller.buildMpcRequestFromSession({ id: 's', walletId: 'w', status: 'active' }).status, 'creation_failed');
+});
+
+test('历史创建记录仅完成安全配置时不会误报钱包创建完成', () => {
+  const controller = new AccountListController({ wallet: {} });
+  const session = { id: 's', walletId: 'w', type: 'keygen', status: 'active', auxInfoStatus: 'completed', result: { address: '0x1' } };
+  assert.equal(controller.buildMpcRequestFromSession(session).status, 'creation_finalizing');
+  session.result.signingStatus = 'available';
+  assert.equal(controller.buildMpcRequestFromSession(session).status, 'completed');
+  delete session.result.address;
+  assert.equal(controller.buildMpcRequestFromSession(session).status, 'creation_finalizing');
+});
+
+test('创建发起后直接打开同一创建请求时间线，使用本地记录', async () => {
+  const { document, elements } = createDocument({
+    accountsPage: { tagName: 'div' },
+    mpcWalletSignRequestsPage: { tagName: 'div', _classes: 'hidden' },
+    mpcWalletSignRequestDetailPage: { tagName: 'div', _classes: 'hidden' },
+    mpcSignRequestType: { tagName: 'div' },
+  });
+  globalThis.document = document;
+  try {
+    const controller = new AccountListController({ wallet: {} });
+    let loadOptions;
+    controller.loadMpcWalletSignRequests = async options => {
+      loadOptions = options;
+      controller.mpcSignRequests = [{ id: 'session:s', type: 'keygen', walletId: 'w', status: 'creation_finalizing' }];
+    };
+    await controller.openMpcWalletCreationTimeline('w', 's');
+    assert.deepEqual(loadOptions, { localOnly: true });
+    assert.equal(controller.activeMpcSignRequestId, 'session:s');
+    assert.equal(elements.mpcWalletSignRequestDetailPage.classList.contains('hidden'), false);
+    assert.equal(elements.mpcSignRequestType.textContent, '创建 MPC 钱包');
   } finally {
     delete globalThis.document;
   }

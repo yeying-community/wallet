@@ -347,6 +347,8 @@ test('password rotation stages device keys and snapshot key for one atomic stora
 });
 
 test('event streams reconnect with the last cursor while unlocked and stop reconnecting on lock', async () => {
+  await saveMpcWallet({ id: 'stream-wallet', type: 'mpc' });
+  await saveMpcSession({ id: 'stream-resume', walletId: 'stream-wallet', type: 'keygen' });
   const originalSetTimeout = globalThis.setTimeout;
   const originalCoordinator = mpcService._coordinator;
   const originalEnsure = mpcService._ensureCoordinatorToken;
@@ -1947,5 +1949,93 @@ test('service wire sessions can drive two cggmp24 keygen participants through th
   } finally {
     mpcService.sendWireMessage = originalSendWireMessage;
     mpcService.fetchWireMessages = originalFetchWireMessages;
+  }
+});
+
+test('concurrent event subscriptions open one connection and stopping cancels reconnect callbacks', async () => {
+  const originalEnsure = mpcService._ensureCoordinatorToken;
+  const originalOpen = mpcService._coordinator.openSessionStream;
+  let release;
+  let count = 0;
+  let options;
+  mpcService._ensureCoordinatorToken = async () => ({ token: 'token' });
+  mpcService._coordinator.openSessionStream = async (_id, input) => {
+    count++;
+    options = input;
+    await new Promise(resolve => { release = resolve; });
+    return { close() {} };
+  };
+  try {
+    const first = mpcService.startEventStream('concurrent-stream');
+    const second = mpcService.startEventStream('concurrent-stream');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(count, 1);
+    release();
+    await Promise.all([first, second]);
+    assert.equal(mpcService._streams.has('concurrent-stream'), true);
+    await mpcService.stopEventStream('concurrent-stream');
+    assert.equal(options.signal.aborted, true);
+    options.onError(new Error('late close error'));
+    assert.equal(mpcService._streamReconnectTimers.has('concurrent-stream'), false);
+  } finally {
+    mpcService._ensureCoordinatorToken = originalEnsure;
+    mpcService._coordinator.openSessionStream = originalOpen;
+    await mpcService.stopEventStream('concurrent-stream');
+  }
+});
+
+test('locking aborts an opening subscription and a late response cannot restore the stream', async () => {
+  const originalEnsure = mpcService._ensureCoordinatorToken;
+  const originalOpen = mpcService._coordinator.openSessionStream;
+  let release;
+  let closed = false;
+  let signal;
+  mpcService._ensureCoordinatorToken = async () => ({ token: 'token' });
+  mpcService._coordinator.openSessionStream = async (_id, input) => {
+    signal = input.signal;
+    await new Promise(resolve => { release = resolve; });
+    return { close() { closed = true; } };
+  };
+  try {
+    const opening = mpcService.startEventStream('lock-opening');
+    await new Promise(resolve => setImmediate(resolve));
+    await mpcService.onLocked();
+    assert.equal(signal.aborted, true);
+    release();
+    const result = await opening;
+    assert.equal(result.stopped, true);
+    assert.equal(closed, true);
+    assert.equal(mpcService._streams.has('lock-opening'), false);
+    assert.equal(mpcService._streamStarts.size, 0);
+  } finally {
+    mpcService._ensureCoordinatorToken = originalEnsure;
+    mpcService._coordinator.openSessionStream = originalOpen;
+  }
+});
+
+test('a subscription that closes before opening resolves is not registered as running', async () => {
+  const originalEnsure = mpcService._ensureCoordinatorToken;
+  const originalOpen = mpcService._coordinator.openSessionStream;
+  const wasUnlocked = mpcService._isUnlocked;
+  mpcService._isUnlocked = true;
+  let closed = false;
+  mpcService._ensureCoordinatorToken = async () => ({ token: 'token' });
+  mpcService._coordinator.openSessionStream = async (_id, options) => {
+    options.onClose();
+    return { close() { closed = true; } };
+  };
+  try {
+    const result = await mpcService.startEventStream('closed-before-open');
+    assert.equal(result.stopped, true);
+    assert.equal(closed, true);
+    assert.equal(mpcService._streams.has('closed-before-open'), false);
+    assert.equal(mpcService._streamControllers.has('closed-before-open'), false);
+    assert.equal(mpcService._streamStarts.has('closed-before-open'), false);
+    assert.equal(mpcService._streamReconnectTimers.has('closed-before-open'), true);
+  } finally {
+    await mpcService.stopEventStream('closed-before-open');
+    mpcService._isUnlocked = wasUnlocked;
+    mpcService._ensureCoordinatorToken = originalEnsure;
+    mpcService._coordinator.openSessionStream = originalOpen;
   }
 });

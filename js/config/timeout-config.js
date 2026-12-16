@@ -6,6 +6,7 @@ import { getTimestamp } from '../common/utils/time-utils.js';
 
 // ==================== 超时设置 ====================
 export const TIMEOUTS = {
+  MPC_HISTORY: 8000,     // MPC 请求页读取历史记录
   REQUEST: 60000,        // 普通请求超时（毫秒）
   TRANSACTION: 300000,   // 交易超时（5分钟）
   SIGNATURE: 300000,     // 签名超时（5分钟）
