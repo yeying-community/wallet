@@ -1402,6 +1402,8 @@ export const englishPatterns = Object.freeze({
   "{0}{1}。参与方稍后上线也可以继续。": "{0}{1}. Participants can continue after coming online later.",
   "已推进到第 {0} 轮": "Advanced to round {0}",
   "已进入第 {0} 轮签名": "Entered signing round {0}",
-  "第 {0} 轮": "Round {0}"
+  "第 {0} 轮": "Round {0}",
+  "验证码已发送到验证邮箱。切换到 Gmail 查收后，重新打开钱包并点击“继续验证”即可接着输入，无需重新申请验证码。": "A verification code was sent to your email. After checking Gmail, reopen Wallet and select Continue verification to enter it. You do not need to request another code.",
+  "验证码已发送至 {0}。切换到 Gmail 查收后，重新打开钱包并点击“继续验证”输入验证码，无需重新申请。钱包：{1}": "A verification code was sent to {0}. After checking Gmail, reopen Wallet and select Continue verification to enter it. You do not need to request another code. Wallet: {1}"
 
 });

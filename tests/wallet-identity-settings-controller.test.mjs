@@ -436,6 +436,37 @@ test('continueEmailVerification resumes the stored verification without relinkin
   assert.equal(values.get(`walletIdentityVerification:${endpoint}:${address}`), 'complete');
 });
 
+test('startIdentityVerification resumes a persisted email challenge when the popup UI state was lost', async () => {
+  const endpoint = 'http://127.0.0.1:8100';
+  const address = '0x1111111111111111111111111111111111111111';
+  elements.walletIdentityEndpointInput.value = endpoint;
+  const values = new Map();
+  globalThis.localStorage = {
+    getItem: key => values.get(key) || null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: key => values.delete(key)
+  };
+  const controller = new WalletIdentitySettingsController({
+    wallet: { getCurrentAccount: async () => ({ address }) }
+  });
+  const pending = {
+    verificationId: 'persisted-verification',
+    email: 'person@gmail.com',
+    username: 'person'
+  };
+  controller.persistEmailVerificationState(endpoint, address, pending);
+  let resumed;
+  let profileOpened = false;
+  controller.finishEmailVerification = async (...args) => { resumed = args; return false; };
+  controller.openIdentityEdit = async () => { profileOpened = true; };
+  controller.renderIdentityVerificationAction = async () => {};
+
+  await controller.startIdentityVerification();
+
+  assert.deepEqual(resumed, [endpoint, address, pending]);
+  assert.equal(profileOpened, false);
+});
+
 for (const errorCode of ['IDENTITY_EMAIL_VERIFICATION_EXPIRED', 'IDENTITY_EMAIL_VERIFICATION_NOT_FOUND', 'IDENTITY_EMAIL_VERIFICATION_INVALID']) {
   test(`continueEmailVerification handles ${errorCode} for a pending code without local expiry`, async () => {
     const endpoint = 'http://localhost:8100';
