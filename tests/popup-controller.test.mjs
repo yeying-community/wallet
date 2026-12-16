@@ -285,3 +285,20 @@ test('restorePopupSessionState：恢复转账页面和非敏感字段', async ()
   assert.equal(elements.amount.value, '1.25');
   assert.equal(elements.unlockPassword.value, '');
 });
+
+test('MPC 请求列表返回账户管理，请求详情返回请求列表', async () => {
+  const { showPage, getCurrentPage } = await import('../js/common/ui/index.js');
+  const { document } = createDocument({
+    accountsPage: { _classes: 'page hidden' },
+    mpcWalletDetailPage: { _classes: 'page hidden' },
+    mpcWalletSignRequestsPage: { _classes: 'page hidden' },
+    mpcWalletSignRequestDetailPage: { _classes: 'page hidden' }
+  });
+  globalThis.document = document;
+  const controller = new PopupController({ wallet: fakeWallet(), transaction: {}, network: {}, token: {} });
+  showPage('mpcWalletSignRequestDetailPage');
+  await controller.handleBackNavigation();
+  assert.equal(getCurrentPage(), 'mpcWalletSignRequestsPage');
+  await controller.handleBackNavigation();
+  assert.equal(getCurrentPage(), 'accountsPage');
+});

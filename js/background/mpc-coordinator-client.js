@@ -40,7 +40,7 @@ export class MpcCoordinatorClient {
     return await this._getToken();
   }
 
-  async request(path, { method = 'GET', body, headers = {} } = {}) {
+  async request(path, { method = 'GET', body, headers = {}, signal } = {}) {
     const url = buildHttpUrl(this._endpoint, path);
     if (!url) {
       throw new Error('MPC coordinator endpoint not set');
@@ -57,6 +57,7 @@ export class MpcCoordinatorClient {
 
     const response = await fetch(url, {
       method,
+      signal,
       headers: requestHeaders,
       body: body ? JSON.stringify(body) : undefined
     });
@@ -110,14 +111,14 @@ export class MpcCoordinatorClient {
     });
   }
 
-  async listSignRequests({ sessionId = '', walletId = '', status = '', page = 1, pageSize = 20 } = {}) {
+  async listSignRequests({ sessionId = '', walletId = '', status = '', page = 1, pageSize = 20, signal } = {}) {
     const params = new URLSearchParams();
     if (sessionId) params.set('sessionId', String(sessionId));
     if (walletId) params.set('walletId', String(walletId));
     if (status) params.set('status', String(status));
     params.set('page', String(page || 1));
     params.set('pageSize', String(pageSize || 20));
-    return this.request(`/api/v1/public/mpc/sign-requests?${params.toString()}`, { method: 'GET' });
+    return this.request(`/api/v1/public/mpc/sign-requests?${params.toString()}`, { method: 'GET', signal });
   }
 
   async joinSignRequest(requestId, signature) {
@@ -145,7 +146,7 @@ export class MpcCoordinatorClient {
     });
   }
 
-  async fetchMessages(sessionId, { since, cursor, limit, after, recipientIndex } = {}) {
+  async fetchMessages(sessionId, { since, cursor, limit, after, recipientIndex, signal } = {}) {
     const params = new URLSearchParams();
     if (since !== undefined && since !== null) {
       params.set('since', String(since));
@@ -163,11 +164,11 @@ export class MpcCoordinatorClient {
       params.set('limit', String(limit));
     }
     const suffix = params.toString() ? `?${params.toString()}` : '';
-    return this.request(`/api/v1/public/mpc/sessions/${sessionId}/messages${suffix}`, { method: 'GET' });
+    return this.request(`/api/v1/public/mpc/sessions/${sessionId}/messages${suffix}`, { method: 'GET', signal });
   }
 
-  async getSession(sessionId) {
-    return this.request(`/api/v1/public/mpc/sessions/${sessionId}`, { method: 'GET' });
+  async getSession(sessionId, signal) {
+    return this.request(`/api/v1/public/mpc/sessions/${sessionId}`, { method: 'GET', signal });
   }
 
   async listNotifications({ unreadOnly = false, source = '', level = '', page = 1, pageSize = 20 } = {}) {
@@ -220,16 +221,26 @@ export class MpcCoordinatorClient {
     }
 
     const controller = new AbortController();
-    const response = await fetch(url, {
-      method: 'GET',
-      headers,
-      signal: controller.signal
-    });
-
-    if (!response.ok || !response.body) {
-      const data = await parseJsonResponse(response);
-      const message = data?.error || data?.message || response.statusText || `HTTP ${response.status}`;
-      throw new Error(message);
+    const abort = () => controller.abort();
+    options.signal?.throwIfAborted();
+    options.signal?.addEventListener('abort', abort, { once: true });
+    const timeout = setTimeout(abort, 8000);
+    let response;
+    try {
+      response = await fetch(url, { method: 'GET', headers, signal: controller.signal });
+      if (!response.ok || !response.body) {
+        // Keep the deadline active while reading an unsuccessful response body.
+        const data = await parseJsonResponse(response);
+        const message = data?.error || data?.message || response.statusText || `HTTP ${response.status}`;
+        throw new Error(message);
+      }
+    } catch (error) {
+      options.signal?.removeEventListener('abort', abort);
+      controller.abort();
+      throw error;
+    } finally {
+      // Established SSE connections remain open until explicitly closed.
+      clearTimeout(timeout);
     }
 
     const reader = response.body.getReader();
@@ -294,9 +305,12 @@ export class MpcCoordinatorClient {
           options.onClose();
         }
       } catch (error) {
-        if (typeof options.onError === 'function') {
+        if (!controller.signal.aborted && typeof options.onError === 'function') {
           options.onError(error);
         }
+      } finally {
+        options.signal?.removeEventListener('abort', abort);
+        reader.releaseLock();
       }
     };
 

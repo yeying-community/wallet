@@ -1312,6 +1312,10 @@ test('unlock 自动恢复不会消耗已失败钱包的重试 generation', async
 });
 
 test('unlock resumes pending session streams from the persisted cursor and restarts ready keygen', async () => {
+  for (const id of ['wallet-unlock-stream', 'wallet-unlock-active-stream']) {
+    await saveMpcWallet({ id, type: 'mpc', status: 'keygen_pending' });
+  }
+  await saveMpcSession({ id: 'orphan-session', walletId: 'deleted-wallet', type: 'keygen', status: 'ready' });
   await saveMpcSession({
     id: 'session-unlock-stream',
     type: 'keygen',
@@ -1510,5 +1514,59 @@ test('用户手动重试可以在自动重试预算耗尽后开启新的 Aux-inf
   } finally {
     mpcService.startWireSession = originalStart;
     mpcService._startWireSessionPump = originalStartPump;
+  }
+});
+
+test('orphaned session subscriptions are closed without deleting history or live wallet streams', async () => {
+  await saveMpcWallet({ id: 'live-wallet', type: 'mpc' });
+  await saveMpcSession({ id: 'live-session', walletId: 'live-wallet', type: 'keygen' });
+  await saveMpcSession({ id: 'orphan-stream', walletId: 'deleted-wallet', type: 'keygen' });
+  let closed = 0;
+  mpcService._streams.set('live-session', { close() { throw new Error('live stream closed'); } });
+  mpcService._streams.set('orphan-stream', { close() { closed++; } });
+  const controller = new AbortController();
+  mpcService._streamStarts.set('orphan-opening', { controller, promise: Promise.resolve() });
+  mpcService._streamReconnectTimers.set('orphan-reconnect', setTimeout(() => {}, 60000));
+  try {
+    const ids = await mpcService._stopOrphanedSessionStreams();
+    assert.deepEqual([...ids], ['live-wallet']);
+    assert.equal(closed, 1);
+    assert.equal(controller.signal.aborted, true);
+    assert.equal(mpcService._streamStarts.has('orphan-opening'), false);
+    assert.equal(mpcService._streamReconnectTimers.has('orphan-reconnect'), false);
+    assert.equal(mpcService._streams.has('live-session'), true);
+    assert.ok(await getMpcSession('orphan-stream'));
+  } finally {
+    mpcService._streams.clear();
+    mpcService._streamStarts.clear();
+  }
+});
+
+test('remote auxiliary generation discovery aborts a stalled fetch and retains local peer progress', async () => {
+  await saveMpcMessage({
+    id: 'peer-progress', sessionId: 'discovery-timeout', sender: '0',
+    envelope: { protocol: 'aux-info', sender_index: 0, request_id: 'aux-info:v3:discovery-timeout:1:1:4' }
+  });
+  const originalFetch = mpcService._coordinator.fetchMessages;
+  const originalSetTimeout = globalThis.setTimeout;
+  let signal;
+  mpcService._coordinator.fetchMessages = async (_id, options) => {
+    signal = options.signal;
+    return new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  };
+  globalThis.setTimeout = callback => originalSetTimeout(callback, 10);
+  try {
+    const result = await mpcService._resolveLatestRemoteAuxInfoContext({
+      session: { id: 'discovery-timeout', keyVersion: 1, shareVersion: 1 },
+      keyShare: { participantIndex: 1, keyVersion: 1, shareVersion: 1 }
+    });
+    assert.equal(signal.aborted, true);
+    assert.equal(result.remoteGeneration, 4);
+    assert.equal(result.remoteSenderIndex, 0);
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+    mpcService._coordinator.fetchMessages = originalFetch;
   }
 });

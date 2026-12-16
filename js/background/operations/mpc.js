@@ -33,6 +33,7 @@ import {
 } from '../coordinator-signing-account.js';
 import { getTimestamp } from '../../common/utils/time-utils.js';
 import { generateId } from '../../common/utils/index.js';
+import { TIMEOUTS } from '../../config/timeout-config.js';
 import { deriveUcanAudience, normalizeBearerToken } from '../../common/ucan-utils.js';
 import { normalizeAddressForFamily, addressDidMethod } from '../../common/chain/address-normalize.js';
 
@@ -724,9 +725,27 @@ export async function handleMpcFetchSessionMessages(options = {}) {
   }
 }
 
+const REQUEST_HISTORY_FIELDS = [
+  'id', 'walletId', 'sessionId', 'type', 'operation', 'action', 'payloadType', 'payloadHash',
+  'chainId', 'status', 'round', 'threshold', 'participants', 'approvals', 'initiator',
+  'createdAt', 'updatedAt', 'completedAt', 'expiresAt', 'error', 'reason'
+];
+
 export async function handleMpcListSignRequests(options = {}) {
   try {
-    const result = await mpcService.listSignRequests(options);
+    if (options.localOnly) {
+      const walletId = String(options.walletId || '').trim();
+      if (!walletId) throw new Error('MPC 钱包 ID 不能为空');
+      // Only the fields needed to render this wallet's history belong in the popup.
+      const items = Object.values(await getMpcSignRequests())
+        .filter(request => request?.id && request.walletId === walletId)
+        .map(request => Object.fromEntries(REQUEST_HISTORY_FIELDS.map(key => [key, request[key]])));
+      return { success: true, items };
+    }
+    const result = await mpcService.listSignRequests({
+      ...options,
+      signal: AbortSignal.timeout(TIMEOUTS.MPC_HISTORY)
+    });
     return { success: true, ...result };
   } catch (error) {
     return { success: false, error: error.message || 'Failed to list sign requests' };
@@ -753,12 +772,17 @@ export async function handleMpcGetSession(sessionId) {
 
 export async function handleMpcGetSessions(options = {}) {
   try {
-    const sessions = await mpcService.getSessions(options?.walletId, { localOnly: Boolean(options?.localOnly) });
+    let refreshFailed = false;
+    const sessions = await mpcService.getSessions(options?.walletId, {
+      localOnly: Boolean(options?.localOnly),
+      signal: options?.localOnly ? undefined : AbortSignal.timeout(TIMEOUTS.MPC_HISTORY),
+      onRefreshError: () => { refreshFailed = true; }
+    });
     const walletId = String(options?.walletId || '').trim();
     const wallet = walletId
       ? (await mpcService.reconcileWalletSigningReadiness(walletId))?.wallet
       : null;
-    return { success: true, sessions, wallet };
+    return { success: true, sessions, wallet, refreshFailed };
   } catch (error) {
     return { success: false, error: error.message || 'Failed to get sessions' };
   }

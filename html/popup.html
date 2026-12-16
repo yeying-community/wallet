@@ -1660,10 +1660,6 @@
             <div class="detail-value" id="mpcWalletDetailStatus">-</div>
           </div>
           <div class="detail-row">
-            <div class="detail-label">签名能力</div>
-            <div class="detail-value" id="mpcWalletDetailSigningStatus">-</div>
-          </div>
-          <div class="detail-row">
             <div class="detail-label">门限</div>
             <div class="detail-value" id="mpcWalletDetailThreshold">-</div>
           </div>
@@ -1676,7 +1672,6 @@
             <div class="empty-message">暂无会话</div>
           </div>
           <div class="mpc-wallet-detail-footer">
-            <button id="prepareMpcWalletSigningBtn" class="btn btn-secondary hidden">重试签名准备</button>
             <button id="cancelMpcWalletCreationBtn" class="btn btn-danger hidden">取消创建</button>
           </div>
         </div>
@@ -1714,18 +1709,24 @@
           <div id="mpcSignRequestCurrentState" class="mpc-request-state-callout">-</div>
           <div class="detail-row"><div class="detail-label">请求类型</div><div class="detail-value" id="mpcSignRequestType">-</div></div>
           <div class="detail-row"><div class="detail-label">状态</div><div class="detail-value" id="mpcSignRequestStatus">-</div></div>
-          <div class="detail-row"><div class="detail-label">当前轮次</div><div class="detail-value" id="mpcSignRequestRound">-</div></div>
-          <div class="detail-row"><div class="detail-label">请求 ID</div><div class="detail-value mono mpc-break-value" id="mpcSignRequestId">-</div></div>
-          <div class="detail-row"><div class="detail-label">钱包</div><div class="detail-value mono mpc-break-value" id="mpcSignRequestWalletId">-</div></div>
-          <div class="detail-row"><div class="detail-label">会话</div><div class="detail-value mono mpc-break-value" id="mpcSignRequestSessionId">-</div></div>
-          <div class="detail-row"><div class="detail-label">内容摘要</div><div class="detail-value mono mpc-break-value" id="mpcSignRequestPayloadHash">-</div></div>
-          <div class="detail-row"><div class="detail-label">链 ID</div><div class="detail-value" id="mpcSignRequestChainId">-</div></div>
-          <div class="detail-row"><div class="detail-label">创建时间</div><div class="detail-value" id="mpcSignRequestCreatedAt">-</div></div>
-          <div class="detail-row"><div class="detail-label">完成时间</div><div class="detail-value" id="mpcSignRequestCompletedAt">-</div></div>
           <h4 class="mpc-wallet-detail-session-title">请求时间线</h4>
           <div id="mpcSignRequestTimeline" class="mpc-request-timeline">
             <div class="empty-message">暂无时间线</div>
           </div>
+          <div class="mpc-wallet-detail-footer">
+            <button id="continueMpcWalletCreationBtn" type="button" class="btn btn-secondary hidden">继续创建</button>
+          </div>
+          <details class="mpc-request-details">
+            <summary>请求详情</summary>
+            <div class="detail-row"><div class="detail-label">当前轮次</div><div class="detail-value" id="mpcSignRequestRound">-</div></div>
+            <div class="detail-row"><div class="detail-label">请求 ID</div><div class="detail-value mono mpc-break-value" id="mpcSignRequestId">-</div></div>
+            <div class="detail-row"><div class="detail-label">钱包</div><div class="detail-value mono mpc-break-value" id="mpcSignRequestWalletId">-</div></div>
+            <div class="detail-row"><div class="detail-label">会话</div><div class="detail-value mono mpc-break-value" id="mpcSignRequestSessionId">-</div></div>
+            <div class="detail-row"><div class="detail-label">内容摘要</div><div class="detail-value mono mpc-break-value" id="mpcSignRequestPayloadHash">-</div></div>
+            <div class="detail-row"><div class="detail-label">链 ID</div><div class="detail-value" id="mpcSignRequestChainId">-</div></div>
+            <div class="detail-row"><div class="detail-label">创建时间</div><div class="detail-value" id="mpcSignRequestCreatedAt">-</div></div>
+            <div class="detail-row"><div class="detail-label">完成时间</div><div class="detail-value" id="mpcSignRequestCompletedAt">-</div></div>
+          </details>
         </div>
       </div>
 

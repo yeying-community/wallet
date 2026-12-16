@@ -219,6 +219,8 @@ class MpcService {
       getToken: async () => await getUserSetting('mpcCoordinatorUcanToken', '')
     });
     this._streams = new Map();
+    this._streamStarts = new Map();
+    this._streamControllers = new Map();
     this._streamReconnectTimers = new Map();
     this._streamReconnectAttempts = new Map();
     this._isUnlocked = false;
@@ -258,6 +260,7 @@ class MpcService {
       await this.onLocked();
       throw error;
     }
+    await this._stopOrphanedSessionStreams();
     // MPC has no user-facing enable switch. Prepare its coordinator session
     // as part of wallet unlock so notifications are authorized immediately.
     await this._ensureCoordinatorToken({ password });
@@ -278,13 +281,31 @@ class MpcService {
     });
   }
 
+  async _stopOrphanedSessionStreams() {
+    const wallets = await getMpcWalletList();
+    const walletIds = new Set(wallets.map(wallet => String(wallet.id || '').trim()));
+    const sessions = await getMpcSessionList();
+    const liveSessionIds = new Set(sessions
+      .filter(session => walletIds.has(String(session.walletId || '').trim()))
+      .map(session => String(session.id || '').trim()));
+    const subscribedIds = new Set([
+      ...this._streams.keys(), ...this._streamStarts.keys(), ...this._streamControllers.keys(), ...this._streamReconnectTimers.keys()
+    ]);
+    for (const id of subscribedIds) {
+      if (!liveSessionIds.has(id)) await this.stopEventStream(id);
+    }
+    return walletIds;
+  }
+
   async _resumePendingMpcSessions(password) {
-    const sessions = await getMpcSessionList().catch(() => []);
+    const walletIds = await this._stopOrphanedSessionStreams();
+    const sessions = await getMpcSessionList();
     let resumed = 0;
     for (const session of Array.isArray(sessions) ? sessions : []) {
       const sessionId = String(session?.id || '').trim();
       const status = String(session?.status || '').trim().toLowerCase();
-      if (!sessionId || MPC_SESSION_CLOSED_STATUSES.has(status)) continue;
+      if (!sessionId || !walletIds.has(String(session?.walletId || '').trim())
+        || MPC_SESSION_CLOSED_STATUSES.has(status)) continue;
       // A completed keygen session still carries this wallet's signing traffic.
       if (session.type !== 'keygen' && MPC_SESSION_ACTIVE_STATUSES.has(status)) continue;
 
@@ -374,9 +395,12 @@ class MpcService {
     // The highest locally stored sequence doesn't prove we received earlier peer messages.
     const limit = 500;
     let after = 0;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
     try {
       while (true) {
-        const page = await this._coordinator.fetchMessages(sessionId, { after, limit });
+        controller.signal.throwIfAborted();
+        const page = await this._coordinator.fetchMessages(sessionId, { after, limit, signal: controller.signal });
         const messages = Array.isArray(page?.messages) ? page.messages : [];
         messages.forEach(observe);
         const next = Number(page?.nextSequence);
@@ -384,6 +408,7 @@ class MpcService {
         after = next;
       }
     } catch { /* Use the highest matching generation observed so far. */ }
+    finally { clearTimeout(timeout); }
     return { remoteGeneration, remoteSenderIndex };
   }
 
@@ -424,6 +449,10 @@ class MpcService {
     this._deviceKeys = null;
     this._wireStateEncryptionPassword = '';
     this._wireStateEncryptionKeyPersisted = false;
+    for (const controller of this._streamControllers.values()) controller.abort();
+    this._streamControllers.clear();
+    for (const opening of this._streamStarts.values()) opening.controller.abort();
+    this._streamStarts.clear();
     for (const timer of this._streamReconnectTimers.values()) clearTimeout(timer);
     this._streamReconnectTimers.clear();
     this._streamReconnectAttempts.clear();
@@ -628,60 +657,77 @@ class MpcService {
       walletParticipantCount: Array.isArray(wallet?.participants) ? wallet.participants.length : 0,
       sessionParticipantCount: Array.isArray(session?.participants) ? session.participants.length : 0
     });
-    const preparationKeyShare = initial?.keyShare || await this._findLatestLocalKeyShareForWallet(wallet.id).catch(() => null);
-    const remoteContext = await this._resolveLatestRemoteAuxInfoContext({
-      session,
-      keyShare: preparationKeyShare
+    await this._appendAuditLog({
+      sessionId, metadata: { walletId: wallet.id }, level: 'info',
+      action: 'wallet-creation-continue-requested',
+      message: '用户请求继续创建钱包，正在恢复参与方协作'
     });
-    const continuation = await this._maybeContinueAuxInfoForWallet({
-      session,
-      wallet,
-      password: options.password,
-      remoteGeneration: remoteContext.remoteGeneration,
-      remoteSenderIndex: remoteContext.remoteSenderIndex,
-      manualRetry: true
-    });
-    const readiness = await this.reconcileWalletSigningReadiness(wallet.id);
-    const failed = Boolean(continuation?.failed);
-    const continuationError = String(
-      continuation?.error
-      || continuation?.wallet?.signingUnavailableReason
-      || continuation?.keyShare?.signingUnavailableReason
-      || readiness?.reason
-      || ''
-    ).trim();
-    const waitingForAuxInfo = !failed
-      && !readiness?.canSign
-      && Boolean(continuation)
-      && ['MPC_COMPLETE_KEY_SHARE_NOT_FOUND', 'MPC_KEY_SHARE_NOT_FOUND'].includes(String(readiness?.reason || '').trim());
-    const action = failed
-      ? 'failed'
-      : (continuation?.resumed ? 'resumed' : (continuation ? 'started' : 'not_startable'));
-    logMpcDebug('prepare-signing:done', {
-      walletId: wallet.id,
-      action,
-      started: Boolean(continuation && !continuation.resumed),
-      resumed: Boolean(continuation?.resumed),
-      pending: Boolean(continuation?.pending || waitingForAuxInfo),
-      failed,
-      error: waitingForAuxInfo ? '' : continuationError,
-      canSign: Boolean(readiness?.canSign),
-      status: readiness?.wallet?.status || '',
-      signingStatus: readiness?.wallet?.signingStatus || '',
-      reason: readiness?.reason || '',
-      auxInfoStatus: readiness?.keyShare?.auxInfoStatus || readiness?.wallet?.auxInfoStatus || '',
-      hasCompleteKeyShare: Boolean(readiness?.keyShare?.completeKeyShare)
-    });
-    return {
-      ...readiness,
-      action,
-      started: Boolean(continuation && !continuation.resumed && !failed),
-      resumed: Boolean(continuation?.resumed),
-      pending: Boolean(continuation?.pending || waitingForAuxInfo),
-      repaired: false,
-      failed,
-      error: waitingForAuxInfo ? '' : continuationError
-    };
+    try {
+      // Release obsolete subscriptions before any signed coordinator write.
+      await this._stopOrphanedSessionStreams();
+      await this._ensureCoordinatorToken({ password: options.password });
+      const preparationKeyShare = initial?.keyShare || await this._findLatestLocalKeyShareForWallet(wallet.id).catch(() => null);
+      const remoteContext = await this._resolveLatestRemoteAuxInfoContext({
+        session,
+        keyShare: preparationKeyShare
+      });
+      const continuation = await this._maybeContinueAuxInfoForWallet({
+        session,
+        wallet,
+        password: options.password,
+        remoteGeneration: remoteContext.remoteGeneration,
+        remoteSenderIndex: remoteContext.remoteSenderIndex,
+        manualRetry: true
+      });
+      const readiness = await this.reconcileWalletSigningReadiness(wallet.id);
+      const failed = Boolean(continuation?.failed);
+      const continuationError = String(
+        continuation?.error
+        || continuation?.wallet?.signingUnavailableReason
+        || continuation?.keyShare?.signingUnavailableReason
+        || readiness?.reason
+        || ''
+      ).trim();
+      const waitingForAuxInfo = !failed
+        && !readiness?.canSign
+        && Boolean(continuation)
+        && ['MPC_COMPLETE_KEY_SHARE_NOT_FOUND', 'MPC_KEY_SHARE_NOT_FOUND'].includes(String(readiness?.reason || '').trim());
+      const action = failed
+        ? 'failed'
+        : (continuation?.resumed ? 'resumed' : (continuation ? 'started' : 'not_startable'));
+      logMpcDebug('prepare-signing:done', {
+        walletId: wallet.id,
+        action,
+        started: Boolean(continuation && !continuation.resumed),
+        resumed: Boolean(continuation?.resumed),
+        pending: Boolean(continuation?.pending || waitingForAuxInfo),
+        failed,
+        error: waitingForAuxInfo ? '' : continuationError,
+        canSign: Boolean(readiness?.canSign),
+        status: readiness?.wallet?.status || '',
+        signingStatus: readiness?.wallet?.signingStatus || '',
+        reason: readiness?.reason || '',
+        auxInfoStatus: readiness?.keyShare?.auxInfoStatus || readiness?.wallet?.auxInfoStatus || '',
+        hasCompleteKeyShare: Boolean(readiness?.keyShare?.completeKeyShare)
+      });
+      return {
+        ...readiness,
+        action,
+        started: Boolean(continuation && !continuation.resumed && !failed),
+        resumed: Boolean(continuation?.resumed),
+        pending: Boolean(continuation?.pending || waitingForAuxInfo),
+        repaired: false,
+        failed,
+        error: waitingForAuxInfo ? '' : continuationError
+      };
+    } catch (error) {
+      await this._appendAuditLog({
+        sessionId, metadata: { walletId: wallet.id }, level: 'error',
+        action: 'wallet-creation-continue-failed',
+        message: error?.message || '继续创建失败'
+      }).catch(() => {});
+      throw error;
+    }
   }
 
   getWireRuntimeState({ sessionId = '', protocol = '', participantIndex = null } = {}) {
@@ -1077,13 +1123,13 @@ class MpcService {
     return next;
   }
 
-  async _refreshSessionFromCoordinator(sessionId) {
+  async _refreshSessionFromCoordinator(sessionId, signal) {
     const id = String(sessionId || '').trim();
     if (!id) {
       throw new Error('sessionId is required');
     }
     await this._ensureCoordinatorToken();
-    const response = await this._coordinator.getSession(id);
+    const response = await this._coordinator.getSession(id, signal);
     const local = await getMpcSession(id);
     const session = await this._syncSessionSnapshot(response, local || { id });
     return { session, response };
@@ -2111,6 +2157,7 @@ class MpcService {
       engine: existingShare.engine || 'cggmp24',
       auxInfo,
       auxInfoStatus: 'completed',
+      auxInfoCompletedAt: now,
       completeKeyShare,
       completeKeyShareStatus: completeKeyShare ? 'completed' : existingShare.completeKeyShareStatus,
       signingStatus,
@@ -2123,6 +2170,7 @@ class MpcService {
       ...(session?.result && typeof session.result === 'object' ? session.result : {}),
       status: 'keygen_completed',
       auxInfoStatus: 'completed',
+      auxInfoCompletedAt: now,
       completeKeyShareStatus: shareRecord.completeKeyShareStatus,
       publicKey: combinedPublicMaterial?.publicKey || session?.result?.publicKey || wallet?.publicKey || existingShare.publicKey || '',
       groupPublicKey: combinedPublicMaterial?.publicKey || session?.result?.groupPublicKey || wallet?.publicKey || existingShare.publicKey || '',
@@ -2140,6 +2188,7 @@ class MpcService {
       status: canSign ? 'active' : 'keygen_completed',
       result: completedResult,
       auxInfoStatus: 'completed',
+      auxInfoCompletedAt: now,
       keyVersion,
       shareVersion,
       updatedAt: now
@@ -2160,6 +2209,7 @@ class MpcService {
       keyVersion,
       shareVersion,
       auxInfoStatus: 'completed',
+      auxInfoCompletedAt: now,
       completeKeyShareStatus: shareRecord.completeKeyShareStatus,
       signingStatus,
       signingUnavailableReason,
@@ -3849,6 +3899,7 @@ class MpcService {
     await this.init();
     await this._ensureCoordinatorToken({ password: options.password });
     const response = await this._coordinator.listSignRequests({
+      signal: options.signal,
       sessionId: String(options.sessionId || '').trim(),
       walletId: String(options.walletId || '').trim(),
       status: String(options.status || '').trim(),
@@ -4017,6 +4068,7 @@ class MpcService {
       uncompressedPublicKey: publicMaterial.uncompressedPublicKey || wallet.uncompressedPublicKey || '',
       curve: publicMaterial.curve || wallet.curve || keyShare.curve || 'secp256k1',
       auxInfoStatus: 'completed',
+      auxInfoCompletedAt: now,
       completeKeyShareStatus: 'completed',
       signingStatus: 'available',
       signingUnavailableReason: '',
@@ -4032,6 +4084,7 @@ class MpcService {
           ...session,
           status: 'active',
           auxInfoStatus: 'completed',
+          auxInfoCompletedAt: now,
           result: {
             ...(session.result && typeof session.result === 'object' ? session.result : {}),
             signingStatus: 'available',
@@ -4454,9 +4507,11 @@ class MpcService {
     const refreshed = [];
     for (const session of matched) {
       try {
-        const result = await this._refreshSessionFromCoordinator(session.id);
+        options.signal?.throwIfAborted();
+        const result = await this._refreshSessionFromCoordinator(session.id, options.signal);
         refreshed.push(result.session || session);
-      } catch {
+      } catch (error) {
+        options.onRefreshError?.(error);
         refreshed.push(session);
       }
     }
@@ -4464,16 +4519,28 @@ class MpcService {
   }
 
   async startEventStream(sessionId, options = {}) {
+    const id = String(sessionId || '').trim();
+    if (!id) throw new Error('sessionId is required');
+    if (this._streams.has(id)) return { started: false, running: true };
+    if (this._streamStarts.has(id)) return this._streamStarts.get(id).promise;
+    const controller = new AbortController();
+    this._streamControllers.set(id, controller);
+    const entry = { controller, promise: null };
+    entry.promise = this._openEventStream(id, options, controller.signal)
+      .finally(() => {
+        if (this._streamStarts.get(id) === entry) this._streamStarts.delete(id);
+        if (!this._streams.has(id) && this._streamControllers.get(id) === controller) {
+          this._streamControllers.delete(id);
+        }
+      });
+    this._streamStarts.set(id, entry);
+    return entry.promise;
+  }
+
+  async _openEventStream(id, options, signal) {
     await this.init();
     const tokenResult = await this._ensureCoordinatorToken({ password: options.password });
-    const id = String(sessionId || '').trim();
-    if (!id) {
-      throw new Error('sessionId is required');
-    }
-    if (this._streams.has(id)) {
-      return { started: false, running: true };
-    }
-
+    signal.throwIfAborted();
     const cursor = options.cursor || this._streamCursors.get(id) || '';
     await this._appendAuditLog({
       sessionId: id,
@@ -4483,15 +4550,20 @@ class MpcService {
     });
 
     let stream;
+    let ended = false;
     const cleanup = () => {
+      ended = true;
       if (this._streams.get(id) === stream) this._streams.delete(id);
+      if (this._streamControllers.get(id)?.signal === signal) this._streamControllers.delete(id);
     };
 
     try {
       stream = await this._coordinator.openSessionStream(id, {
         token: tokenResult.token,
+        signal,
         cursor,
         onEvent: (event) => {
+          if (signal.aborted || ended) return;
           if (event?.type === 'connected') this._streamReconnectAttempts.delete(id);
           this._enqueueStreamEvent(id, event).catch(() => {});
         },
@@ -4504,7 +4576,7 @@ class MpcService {
             message
           }).catch(() => {});
           cleanup();
-          this._scheduleStreamReconnect(id);
+          if (!signal.aborted) this._scheduleStreamReconnect(id);
         },
         onClose: () => {
           this._appendAuditLog({
@@ -4514,13 +4586,17 @@ class MpcService {
             message: '事件流已断开'
           }).catch(() => {});
           cleanup();
-          this._scheduleStreamReconnect(id);
+          if (!signal.aborted) this._scheduleStreamReconnect(id);
         }
       });
+      if (signal.aborted || ended) {
+        stream.close?.();
+        return { started: false, stopped: true };
+      }
       this._streams.set(id, stream);
       return { started: true };
     } catch (error) {
-      this._scheduleStreamReconnect(id);
+      if (!signal.aborted) this._scheduleStreamReconnect(id);
       throw error;
     }
   }
@@ -4534,7 +4610,11 @@ class MpcService {
     const timer = setTimeout(() => {
       this._streamReconnectTimers.delete(id);
       const cursor = this._streamCursors.get(id) || '';
-      this.startEventStream(id, { cursor }).catch(() => {});
+      (async () => {
+        const session = await getMpcSession(id);
+        if (!session || !await getMpcWallet(session.walletId)) return;
+        await this.startEventStream(id, { cursor });
+      })().catch(() => {});
     }, delay);
     timer?.unref?.();
     this._streamReconnectTimers.set(id, timer);
@@ -4560,7 +4640,13 @@ class MpcService {
     if (!id) {
       throw new Error('sessionId is required');
     }
+    this._streamControllers.get(id)?.abort();
+    this._streamControllers.delete(id);
+    const opening = this._streamStarts.get(id);
+    this._streamStarts.delete(id);
+    opening?.controller.abort();
     const stream = this._streams.get(id);
+    this._streams.delete(id);
     const reconnectTimer = this._streamReconnectTimers.get(id);
     if (reconnectTimer) clearTimeout(reconnectTimer);
     this._streamReconnectTimers.delete(id);

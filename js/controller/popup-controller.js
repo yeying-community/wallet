@@ -161,9 +161,12 @@ export class PopupController {
     });
     this.createWalletController = new CreateWalletController({
       wallet: this.wallet,
-      onCreated: async () => {
+      onCreated: async (created = {}) => {
         await this.refreshWalletData();
         await this.accountListController?.loadWalletList();
+        if (created.mpcWalletId && created.mpcSessionId) {
+          await this.accountListController?.openMpcWalletCreationTimeline(created.mpcWalletId, created.mpcSessionId);
+        }
       },
       onReturnToAccounts: async () => this.openAccountsPage(),
       promptPassword: (options) => this.accountModalsController.promptPassword(options),
@@ -754,7 +757,7 @@ export class PopupController {
       tokenAddPage: 'walletPage',
       accountDetailPage: 'accountsPage',
       mpcWalletDetailPage: 'accountsPage',
-      mpcWalletSignRequestsPage: 'mpcWalletDetailPage',
+      mpcWalletSignRequestsPage: 'accountsPage',
       mpcWalletSignRequestDetailPage: 'mpcWalletSignRequestsPage',
       settingsPage: 'walletPage',
       contactsPage: document.getElementById('contactsPage')?.dataset?.returnPage || 'walletPage',

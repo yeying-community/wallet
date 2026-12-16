@@ -1140,6 +1140,17 @@
   text-align: right;
 }
 
+.mpc-request-details {
+  margin-top: 16px;
+}
+
+.mpc-request-details > summary {
+  cursor: pointer;
+  padding: 10px 0;
+  font-size: 13px;
+  color: #4b5563;
+}
+
 .mpc-request-timeline {
   display: flex;
   flex-direction: column;

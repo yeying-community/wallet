@@ -208,13 +208,18 @@ export class AccountDetailController {
       keygen_pending: '等待参与者加入',
       keygen_ready: '等待密钥生成',
       keygen_running: '密钥生成中',
-      keygen_completed: wallet?.address ? '签名准备中' : '密钥已生成',
+      keygen_completed: '创建中',
       keygen_interrupted: '创建中断',
       active: '已完成',
       failed: '密钥生成失败'
     };
     if (wallet?.address && String(wallet?.signingStatus || '').trim() === 'available') return '可签名';
-    return labels[status] || (wallet?.address ? '签名准备中' : '准备中');
+    if (wallet?.address) {
+      const reason = String(wallet.signingUnavailableReason || '');
+      if (wallet.auxInfoStatus === 'failed' || reason.startsWith('MPC_AUX_INFO_') || reason === 'MPC_CGGMP24_AUX_INFO_BROWSER_BLOCKING') return '创建失败，可继续创建';
+      return '创建中';
+    }
+    return labels[status] || '创建中';
   }
 
   async handleAccountAddressCopy() {

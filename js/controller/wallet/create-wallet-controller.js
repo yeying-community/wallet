@@ -4,6 +4,7 @@ import {
   showPage,
   showError,
   showSuccess,
+  showInfo,
   getCurrentPage,
   getPageOrigin,
   setPageOrigin,
@@ -1007,15 +1008,15 @@ export class CreateWalletController {
 
     const sessionId = response?.session?.id || response?.session?.sessionId || '-';
     if (resultEl) {
-      resultEl.textContent = `密钥生成会话已创建: ${sessionId}`;
+      resultEl.textContent = '已开始创建 MPC 钱包，请在时间线查看进度';
       resultEl.classList.remove('hidden');
     }
 
-    showSuccess('密钥生成会话已创建');
+    showInfo('已开始创建 MPC 钱包，请在时间线查看进度');
     showPage('accountsPage');
     this.resetForm();
     if (this.onCreated) {
-      await this.onCreated();
+      await this.onCreated({ mpcWalletId: response?.wallet?.id, mpcSessionId: sessionId });
     }
   }
 

@@ -45,6 +45,7 @@ const {
 const {
   getSelectedAccount,
   getMpcWallet,
+  getMpcAuditLogs,
   getMpcSession,
   getMpcSignRequest,
   getMpcKeyShare,
@@ -61,6 +62,8 @@ const {
   saveMpcWallet,
   setSelectedAccountId
 } = await import('../js/storage/index.js');
+
+test.afterEach(() => test.mock.restoreAll());
 
 test.beforeEach(async () => {
   await chrome.storage.local.clear();
@@ -610,6 +613,8 @@ test('MPC 钱包签名准备可基于已保存 aux-info 修复 completeKeyShare'
 });
 
 test('MPC 钱包签名准备优先使用本地 keyShare participantIndex 恢复 aux-info', async () => {
+  test.mock.method(mpcService, '_ensureCoordinatorToken', async () => ({ token: 'test-token' }));
+  test.mock.method(mpcService._coordinator, 'fetchMessages', async () => ({ messages: [] }));
   await saveAccount({
     id: 'account-non-participant',
     walletId: 'wallet-1',
@@ -703,6 +708,8 @@ test('MPC 钱包签名准备优先使用本地 keyShare participantIndex 恢复 
 });
 
 test('MPC 钱包签名准备启动 aux-info 失败时返回错误', async () => {
+  test.mock.method(mpcService, '_ensureCoordinatorToken', async () => ({ token: 'test-token' }));
+  test.mock.method(mpcService._coordinator, 'fetchMessages', async () => ({ messages: [] }));
   await saveMpcWallet({
     id: 'mpc-wallet-prepare-failed',
     name: 'mpc-prepare-failed',
@@ -782,6 +789,8 @@ test('MPC 钱包签名准备启动 aux-info 失败时返回错误', async () => 
 });
 
 test('MPC 钱包签名准备在 aux-info delayed start 完成后才启动 pump', async () => {
+  test.mock.method(mpcService, '_ensureCoordinatorToken', async () => ({ token: 'test-token' }));
+  test.mock.method(mpcService._coordinator, 'fetchMessages', async () => ({ messages: [] }));
   await saveMpcWallet({
     id: 'mpc-wallet-prepare-delayed',
     name: 'mpc-prepare-delayed',
@@ -861,6 +870,8 @@ test('MPC 钱包签名准备在 aux-info delayed start 完成后才启动 pump',
 });
 
 test('MPC 钱包签名准备会重启旧版本遗留的 running aux-info 状态', async () => {
+  test.mock.method(mpcService, '_ensureCoordinatorToken', async () => ({ token: 'test-token' }));
+  test.mock.method(mpcService._coordinator, 'fetchMessages', async () => ({ messages: [] }));
   await saveMpcWallet({
     id: 'mpc-wallet-prepare-stale-running',
     name: 'mpc-prepare-stale-running',
@@ -961,6 +972,8 @@ test('MPC 钱包签名准备会重启旧版本遗留的 running aux-info 状态'
 });
 
 test('MPC 钱包签名准备允许从 Aux-info 超时状态重试', async () => {
+  test.mock.method(mpcService, '_ensureCoordinatorToken', async () => ({ token: 'test-token' }));
+  test.mock.method(mpcService._coordinator, 'fetchMessages', async () => ({ messages: [] }));
   await saveMpcWallet({
     id: 'mpc-wallet-prepare-timeout',
     name: 'mpc-prepare-timeout',
@@ -2286,6 +2299,30 @@ test('fetchSessionMessages 会把对端 keygen 消息交给 TSS 引擎处理', a
   }
 });
 
+test('MPC 请求页离线读取当前钱包的签名摘要，远端会话刷新失败时标记本地回退', async (t) => {
+  const { handleMpcListSignRequests, handleMpcGetSessions } = await import('../js/background/operations/mpc.js');
+  await saveMpcWallet({ id: 'w', type: 'mpc', status: 'keygen_pending' });
+  await saveMpcSession({ id: 's', walletId: 'w', type: 'keygen', status: 'created' });
+  await saveMpcSignRequest({ id: 'r', walletId: 'w', sessionId: 's', status: 'pending', payload: {}, result: {} });
+  await saveMpcSignRequest({ id: 'other', walletId: 'w2', sessionId: 's2' });
+  const list = t.mock.method(mpcService, 'listSignRequests', async () => { throw new Error('offline'); });
+  const refresh = t.mock.method(mpcService, '_refreshSessionFromCoordinator', async () => { throw new Error('offline'); });
+  const options = { walletId: 'w', localOnly: true };
+  const result = await handleMpcListSignRequests(options);
+  assert.equal(result.success, true);
+  assert.deepEqual(result.items.map(item => item.id), ['r']);
+  assert.equal(result.items[0].status, 'pending');
+  assert.equal('payload' in result.items[0], false);
+  assert.equal('result' in result.items[0], false);
+  assert.equal(list.mock.callCount(), 0);
+  const local = await handleMpcGetSessions(options);
+  assert.equal(local.sessions[0].id, 's');
+  assert.equal(refresh.mock.callCount(), 0);
+  const remote = await handleMpcGetSessions({ walletId: 'w' });
+  assert.equal(remote.refreshFailed, true);
+  assert.equal(remote.sessions[0].id, 's');
+});
+
 test('listSignRequests 使用协调器业务接口并同步本地签名请求', async () => {
   const originalEnsure = mpcService._ensureCoordinatorToken;
   const originalCoordinator = mpcService._coordinator;
@@ -2536,4 +2573,29 @@ test('fetchSessionMessages 会把对端 sign 消息交给 TSS 引擎处理', asy
     mpcService.sendSessionMessage = originalSendSessionMessage;
     resetMpcTssEngineForTests();
   }
+});
+
+
+test('继续创建先恢复授权，授权失败记录时间线且不启动协议', async () => {
+  const wallet = { id: 'auth-wallet', keygenSessionId: 'auth-session' };
+  await saveMpcWallet(wallet);
+  await saveMpcSession({ id: 'auth-session', walletId: wallet.id, type: 'keygen', status: 'keygen_completed' });
+  test.mock.method(mpcService, 'reconcileWalletSigningReadiness', async () => ({ wallet, reason: 'MPC_COMPLETE_KEY_SHARE_NOT_FOUND', canSign: false }));
+  test.mock.method(mpcService, '_completeKeyShareFromStoredAuxInfo', async () => null);
+  const order = [];
+  test.mock.method(mpcService, '_stopOrphanedSessionStreams', async () => { order.push('cleanup'); });
+  test.mock.method(mpcService, '_ensureCoordinatorToken', async options => {
+    order.push('authorize');
+    assert.equal(options.password, 'test-password');
+    throw new Error('Coordinator authorization failed');
+  });
+  const discover = test.mock.method(mpcService, '_resolveLatestRemoteAuxInfoContext', async () => ({}));
+  const start = test.mock.method(mpcService, '_maybeContinueAuxInfoForWallet', async () => ({}));
+  await assert.rejects(mpcService.prepareWalletSigningReadiness(wallet.id, { password: 'test-password' }), /Coordinator authorization failed/);
+  assert.deepEqual(order, ['cleanup', 'authorize']);
+  assert.equal(discover.mock.callCount(), 0);
+  assert.equal(start.mock.callCount(), 0);
+  const audit = await getMpcAuditLogs();
+  assert.ok(audit.some(entry => entry.action === 'wallet-creation-continue-failed' && entry.sessionId === 'auth-session'));
+  assert.ok(await getMpcWallet(wallet.id));
 });

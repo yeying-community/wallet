@@ -111,3 +111,12 @@ test('普通账户详情不显示 MPC 钱包区块', async () => {
     delete globalThis.window;
   }
 });
+
+
+test('MPC 账户详情将安全配置纳入创建状态，签名就绪前不提前完成', () => {
+  const controller = new AccountDetailController({ wallet: {} });
+  const wallet = { status: 'active', address: '0x1', signingStatus: 'unavailable' };
+  assert.equal(controller.formatMpcWalletStatus(wallet), '创建中');
+  assert.equal(controller.formatMpcWalletStatus({ ...wallet, auxInfoStatus: 'failed' }), '创建失败，可继续创建');
+  assert.equal(controller.formatMpcWalletStatus({ ...wallet, signingStatus: 'available' }), '可签名');
+});
