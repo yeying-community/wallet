@@ -1436,41 +1436,50 @@
       </div>
 
       <div id="walletIdentityPasskeyPage" class="page hidden">
-        <div class="page-header"><button id="walletIdentityPasskeyBackBtn" class="back-btn" type="button">←</button><h2>通行密钥（Passkey）</h2></div>
-        <div class="settings-body wallet-identity-details">
-          <p class="settings-card-description">通行密钥绑定到钱包身份 DID，可用于无钱包插件应用登录和部分托管授权。它不绑定单个钱包地址，也不能代替钱包身份控制密钥对敏感操作签名。</p>
-          <div class="identity-passkey-section">
-            <div class="identity-passkey-header">
-              <div>
-                <h3>已登记的通行密钥</h3>
-                <p id="walletIdentityPasskeyStatusPage" class="settings-hint">正在加载通行密钥...</p>
-              </div>
-              <button id="refreshWalletIdentityPasskeysBtn" class="settings-heading-icon-btn" type="button" aria-label="刷新通行密钥" title="刷新通行密钥">
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
-                  <path d="M21 3v6h-6"></path>
-                </svg>
-              </button>
-            </div>
-            <div id="walletIdentityPasskeyListPage" class="identity-passkey-list"></div>
+        <div class="page-header">
+          <button id="walletIdentityPasskeyBackBtn" class="back-btn" type="button">←</button>
+          <h2>通行密钥</h2>
+          <div class="page-actions">
+            <button id="refreshWalletIdentityPasskeysBtn" class="settings-heading-icon-btn" type="button" aria-label="刷新通行密钥" title="刷新通行密钥">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
+                <path d="M21 3v6h-6"></path>
+              </svg>
+            </button>
+            <button id="addWalletIdentityPasskeyBtn" class="settings-heading-icon-btn" type="button" aria-label="添加通行密钥" title="添加通行密钥">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"></path></svg>
+            </button>
           </div>
         </div>
-        <div class="identity-passkey-footer identity-detail-actions">
-          <div class="identity-passkey-register-form">
-            <label class="identity-passkey-field">
-              <span class="identity-passkey-field-label">通行密钥名称</span>
-              <input id="walletIdentityPasskeyDeviceNameInput" class="identity-passkey-input" type="text" maxlength="40" placeholder="如：我的 MacBook 通行密钥" autocomplete="off" />
-            </label>
-            <label class="identity-passkey-field">
-              <span class="identity-passkey-field-label">使用方式</span>
-              <select id="walletIdentityPasskeyTypeSelect" class="identity-passkey-select">
-                <option value="platform">本机设备认证器（Windows Hello、Touch ID 等）</option>
-                <option value="cross-platform">其他设备或安全密钥（如手机）</option>
-              </select>
-            </label>
-            <p class="settings-hint identity-passkey-type-hint">设备验证方式由浏览器和操作系统决定；部分凭证提供方支持同步，但是否同步由其决定。请为不同凭证选择对应方式；同一个通行密钥不能重复登记。</p>
+        <div class="settings-body">
+          <p id="walletIdentityPasskeyStatusPage" class="settings-hint" role="status">正在加载通行密钥...</p>
+          <div id="walletIdentityPasskeyListPage" class="identity-passkey-list"></div>
+        </div>
+      </div>
+
+      <div id="walletIdentityPasskeyAddPage" class="page hidden">
+        <div class="page-header">
+          <button id="walletIdentityPasskeyAddBackBtn" class="back-btn" type="button">←</button>
+          <h2>添加通行密钥</h2>
+        </div>
+        <div class="settings-body">
+          <div class="form-group">
+            <label for="walletIdentityPasskeyDeviceNameInput">通行密钥名称</label>
+            <input id="walletIdentityPasskeyDeviceNameInput" class="input" type="text" maxlength="40" placeholder="如：我的 MacBook 通行密钥" autocomplete="off" />
           </div>
-          <button id="registerWalletIdentityPasskeyBtn" class="btn btn-primary">添加通行密钥</button>
+          <div class="form-group">
+            <label for="walletIdentityPasskeyTypeSelect">使用方式</label>
+            <select id="walletIdentityPasskeyTypeSelect" class="input">
+              <option value="platform">本机设备认证器</option>
+              <option value="cross-platform">手机扫码 / 安全密钥</option>
+            </select>
+          </div>
+          <p id="walletIdentityPasskeyAddError" role="alert"></p>
+          <p class="settings-hint identity-passkey-type-hint">本机可使用 Touch ID、Windows Hello 等方式验证。浏览器和系统决定可用方式。部分服务支持同步，同一个通行密钥只能添加一次。</p>
+          <p class="settings-hint identity-passkey-type-hint">通行密钥绑定到钱包身份 DID，可用于无钱包插件应用登录和部分托管授权。它不绑定单个钱包地址，也不能代替钱包身份控制密钥对敏感操作签名。</p>
+        </div>
+        <div class="identity-passkey-footer">
+          <button id="registerWalletIdentityPasskeyBtn" class="btn btn-primary" type="button">添加通行密钥</button>
         </div>
       </div>
 

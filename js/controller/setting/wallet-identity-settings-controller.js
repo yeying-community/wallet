@@ -57,7 +57,6 @@ export class WalletIdentitySettingsController {
     document.getElementById('viewWalletIdentityBtn')?.addEventListener('click', () => this.openIdentityDetails());
     document.getElementById('closeWalletIdentityDetailModal')?.addEventListener('click', () => this.closeIdentityDetails());
     document.getElementById('walletIdentityDetailBackBtn')?.addEventListener('click', () => showPage('settingsPage'));
-    document.getElementById('walletIdentityPasskeyBackBtn')?.addEventListener('click', () => showPage('walletIdentityDetailPage'));
     document.getElementById('walletIdentityAuthenticatorBackBtn')?.addEventListener('click', () => showPage('walletIdentityDetailPage'));
     document.getElementById('changeWalletIdentityPageBtn')?.addEventListener('click', () => this.changeWalletIdentity());
     document.getElementById('manageWalletIdentityPasskeysBtn')?.addEventListener('click', () => this.openIdentityPasskeys());
@@ -65,6 +64,10 @@ export class WalletIdentitySettingsController {
     this.bindCopyableDetailValue('walletIdentityDetailAddressPage', '钱包地址');
     this.bindCopyableDetailValue('walletIdentityDetailDidPage', '身份 DID');
     this.bindCopyableDetailValue('walletIdentityDetailAvatarPage', '头像 URI');
+    document.getElementById('addWalletIdentityPasskeyBtn')?.addEventListener('click', () => {
+      this.resetPasskeyRegisterForm();
+      showPage('walletIdentityPasskeyAddPage');
+    });
     document.getElementById('registerWalletIdentityPasskeyBtn')?.addEventListener('click', () => this.registerIdentityPasskey());
     document.getElementById('refreshWalletIdentityPasskeysBtn')?.addEventListener('click', () => this.refreshIdentityPasskeys());
     document.getElementById('refreshWalletIdentityTotpBtn')?.addEventListener('click', () => this.refreshIdentityTotp());
@@ -1107,6 +1110,11 @@ export class WalletIdentitySettingsController {
   }
 
   async registerIdentityPasskey() {
+    const submit = document.getElementById('registerWalletIdentityPasskeyBtn');
+    const errorText = document.getElementById('walletIdentityPasskeyAddError');
+    if (submit?.disabled) return;
+    if (submit) submit.disabled = true;
+    if (errorText) errorText.textContent = '';
     try {
       const endpoint = this.endpoint();
       if (!endpoint) throw new Error('请输入身份服务地址');
@@ -1118,13 +1126,14 @@ export class WalletIdentitySettingsController {
       hideWaiting();
       showSuccess('通行密钥已添加');
       this.resetPasskeyRegisterForm();
-      await this.refreshIdentityPasskeys({ quiet: true });
-      await this.refreshIdentityPasskeySummary({ quiet: true });
+      await this.openIdentityPasskeys();
     } catch (error) {
       hideWaiting();
       const message = passkeyRegistrationErrorMessage(error);
-      showError(message);
-      this.setPasskeyStatus(message);
+      if (errorText) errorText.textContent = message;
+      else showError(message);
+    } finally {
+      if (submit) submit.disabled = false;
     }
   }
 
@@ -1139,6 +1148,13 @@ export class WalletIdentitySettingsController {
   resetPasskeyRegisterForm() {
     const nameInput = document.getElementById('walletIdentityPasskeyDeviceNameInput');
     if (nameInput) nameInput.value = '';
+    const typeSelect = document.getElementById('walletIdentityPasskeyTypeSelect');
+    if (typeSelect && typeSelect.value !== 'platform') {
+      typeSelect.value = 'platform';
+      typeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    const errorText = document.getElementById('walletIdentityPasskeyAddError');
+    if (errorText) errorText.textContent = '';
   }
 
   defaultPasskeyDeviceName(authenticatorType) {
@@ -1158,7 +1174,8 @@ export class WalletIdentitySettingsController {
 
   async refreshIdentityPasskeys({ quiet = false } = {}) {
     const list = document.getElementById('walletIdentityPasskeyListPage');
-    if (list) list.textContent = '正在加载通行密钥...';
+    list?.replaceChildren();
+    this.setPasskeyStatus('正在加载通行密钥...');
     try {
       const endpoint = this.endpoint();
       const { identityDid } = await this.selectedIdentityContext();
@@ -1195,13 +1212,6 @@ export class WalletIdentitySettingsController {
     const list = document.getElementById('walletIdentityPasskeyListPage');
     if (!list) return;
     list.replaceChildren();
-    if (!credentials.length) {
-      const empty = document.createElement('p');
-      empty.className = 'settings-hint';
-      empty.textContent = '当前没有已登记的通行密钥。';
-      list.appendChild(empty);
-      return;
-    }
     for (const credential of credentials) {
       const item = document.createElement('div');
       item.className = 'identity-passkey-item';

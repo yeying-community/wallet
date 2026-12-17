@@ -908,7 +908,7 @@ export const extraEnglishText = Object.freeze({
   "认证方式：": "Authentication:",
   "设备 ID：": "Device ID:",
   "设备状态：": "Device status:",
-  "设备验证方式由浏览器和操作系统决定；部分凭证提供方支持同步，但是否同步由其决定。请为不同凭证选择对应方式；同一个通行密钥不能重复登记。": "The verification method is determined by your browser and operating system; some credential providers support syncing, at their discretion. Choose the matching option for each credential; the same passkey cannot be registered twice.",
+  "本机可使用 Touch ID、Windows Hello 等方式验证。浏览器和系统决定可用方式。部分服务支持同步，同一个通行密钥只能添加一次。": "Your browser and operating system determine which methods are available on this device, such as Touch ID or Windows Hello. Some providers sync passkeys. Each passkey can only be added once.",
   "该 MPC 钱包创建已被发起人取消": "The initiator canceled the creation of this MPC wallet",
   "该会话不再接收新的状态更新。": "This session will no longer receive status updates.",
   "该会话和相关邀请将不再继续。": "This session and its invitations will not continue.",

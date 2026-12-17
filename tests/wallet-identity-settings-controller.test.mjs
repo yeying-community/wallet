@@ -22,6 +22,13 @@ function setup(extraElements = {}) {
     walletIdentityTotpCodeInput: { tagName: 'input' },
     setupWalletIdentityTotpBtn: { tagName: 'button' },
     revokeWalletIdentityTotpBtn: { tagName: 'button' },
+    walletIdentityPasskeyPage: { _classes: 'page hidden' },
+    walletIdentityPasskeyAddPage: { _classes: 'page hidden' },
+    walletIdentityPasskeyListPage: {},
+    walletIdentityPasskeyStatusPage: {},
+    walletIdentityPasskeyAddError: {},
+    addWalletIdentityPasskeyBtn: { tagName: 'button' },
+    registerWalletIdentityPasskeyBtn: { tagName: 'button' },
     walletIdentityPasskeyDeviceNameInput: { tagName: 'input', value: '' },
     walletIdentityPasskeyTypeSelect: { tagName: 'select', value: 'platform' },
     ...extraElements
@@ -706,6 +713,7 @@ test('registerIdentityPasskey registers a new passkey from the verified identity
 test('registerIdentityPasskey passes the chosen authenticator type and custom device name', async () => {
   const endpoint = 'http://127.0.0.1:8100';
   elements.walletIdentityEndpointInput.value = endpoint;
+  elements.walletIdentityPasskeyAddPage.classList.remove('hidden');
   elements.walletIdentityPasskeyDeviceNameInput.value = '我的 iPhone';
   elements.walletIdentityPasskeyTypeSelect.value = 'cross-platform';
   globalThis.PublicKeyCredential = function PublicKeyCredential() {};
@@ -750,7 +758,7 @@ test('registerIdentityPasskey passes the chosen authenticator type and custom de
       return { ok: true, json: async () => ({ code: 0, data: { credentialId: 'credential-2' } }) };
     }
     if (String(url).includes('/passkeys/list')) {
-      return { ok: true, json: async () => ({ code: 0, data: { credentials: [] } }) };
+      return { ok: true, json: async () => ({ code: 0, data: { credentials: [{ credentialId: 'credential-2', deviceName: '我的 iPhone' }] } }) };
     }
     return { ok: false, status: 404, json: async () => ({ code: 404, message: 'not found' }) };
   };
@@ -777,7 +785,11 @@ test('registerIdentityPasskey passes the chosen authenticator type and custom de
   const confirmCall = fetchCalls.find(call => call.url.endsWith('/passkeys/register/confirm'));
   assert.equal(confirmCall.body.authenticatorAttachment, 'cross-platform');
   assert.equal(confirmCall.body.deviceName, '我的 iPhone');
-  // The register form name field is cleared after a successful registration.
+  assert.equal(elements.walletIdentityPasskeyPage.classList.contains('hidden'), false);
+  assert.equal(elements.walletIdentityPasskeyAddPage.classList.contains('hidden'), true);
+  assert.equal(elements.walletIdentityPasskeyListPage.querySelector('.identity-passkey-name').textContent, '我的 iPhone');
+  assert.equal(elements.walletIdentityPasskeyTypeSelect.value, 'platform');
+  assert.equal(elements.registerWalletIdentityPasskeyBtn.disabled, false);
   assert.equal(elements.walletIdentityPasskeyDeviceNameInput.value, '');
 });
 
@@ -835,12 +847,20 @@ test('registerIdentityPasskey explains WebAuthn exclusion of a synced credential
     },
     requestPassword: async () => 'wallet-password'
   });
-  let status = '';
-  controller.setPasskeyStatus = (value) => { status = value; };
+  controller.bindEvents();
+  elements.walletIdentityPasskeyStatusPage.textContent = '已登记 1 个通行密钥';
+  elements.addWalletIdentityPasskeyBtn.click();
+  elements.walletIdentityPasskeyDeviceNameInput.value = '我的 iPhone';
+  elements.walletIdentityPasskeyTypeSelect.value = 'cross-platform';
 
   await controller.registerIdentityPasskey();
 
-  assert.match(status, /已同步的现有通行密钥/);
+  assert.equal(elements.walletIdentityPasskeyAddPage.classList.contains('hidden'), false);
+  assert.match(elements.walletIdentityPasskeyAddError.textContent, /已同步的现有通行密钥/);
+  assert.equal(elements.walletIdentityPasskeyStatusPage.textContent, '已登记 1 个通行密钥');
+  assert.equal(elements.walletIdentityPasskeyDeviceNameInput.value, '我的 iPhone');
+  assert.equal(elements.walletIdentityPasskeyTypeSelect.value, 'cross-platform');
+  assert.equal(elements.registerWalletIdentityPasskeyBtn.disabled, false);
 });
 
 test('renderIdentityPasskeys shows structured passkey cards', () => {
