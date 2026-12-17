@@ -1464,18 +1464,12 @@
         </div>
         <div class="settings-body">
           <div class="form-group">
-            <label for="walletIdentityPasskeyDeviceNameInput">通行密钥名称</label>
-            <input id="walletIdentityPasskeyDeviceNameInput" class="input" type="text" maxlength="40" placeholder="如：我的 MacBook 通行密钥" autocomplete="off" />
-          </div>
-          <div class="form-group">
-            <label for="walletIdentityPasskeyTypeSelect">使用方式</label>
-            <select id="walletIdentityPasskeyTypeSelect" class="input">
-              <option value="platform">本机设备认证器</option>
-              <option value="cross-platform">手机扫码 / 安全密钥</option>
-            </select>
+            <label for="walletIdentityPasskeyDeviceNameInput">通行密钥名称（选填）</label>
+            <input id="walletIdentityPasskeyDeviceNameInput" class="input" type="text" maxlength="40" placeholder="如：我的手机、备用安全密钥" autocomplete="off" />
           </div>
           <p id="walletIdentityPasskeyAddError" role="alert"></p>
-          <p class="settings-hint identity-passkey-type-hint">本机可使用 Touch ID、Windows Hello 等方式验证。浏览器和系统决定可用方式。部分服务支持同步，同一个通行密钥只能添加一次。</p>
+          <p class="settings-hint identity-passkey-type-hint">点击添加后，在浏览器或系统弹窗中选择本机设备、手机或安全密钥。可用方式由浏览器和系统决定。</p>
+          <p class="settings-hint identity-passkey-type-hint">同一个钱包身份可以添加多个通行密钥。部分凭证提供方支持跨设备同步，同步后的通行密钥无需重复添加。请只在你信任的设备或密码管理器中创建。</p>
           <p class="settings-hint identity-passkey-type-hint">通行密钥绑定到钱包身份 DID，可用于无钱包插件应用登录和部分托管授权。它不绑定单个钱包地址，也不能代替钱包身份控制密钥对敏感操作签名。</p>
         </div>
         <div class="identity-passkey-footer">

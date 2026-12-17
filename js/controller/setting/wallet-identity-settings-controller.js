@@ -39,8 +39,14 @@ function arrayBufferToBase64Url(value) {
 
 function passkeyRegistrationErrorMessage(error) {
   const message = String(error?.message || '').trim();
-  if (error?.name === 'InvalidStateError' && /already registered with the relying party/i.test(message)) {
-    return '当前手机选中了已同步的现有通行密钥，不能重复登记。请在手机的通行密钥管理器中新建一个通行密钥后再扫码，或保留当前通行密钥。';
+  if (error?.name === 'InvalidStateError' || message === 'IDENTITY_PASSKEY_DUPLICATE_CREDENTIAL') {
+    return '这个通行密钥已添加，无需重复添加。要增加备用方式，请在系统弹窗中选择其他设备或凭证提供方创建新的通行密钥。';
+  }
+  if (error?.name === 'NotAllowedError') {
+    return '未完成通行密钥创建，可能已取消、超时或设备暂不可用。请重试，或在系统弹窗中选择其他方式。';
+  }
+  if (error?.name === 'SecurityError') {
+    return '当前浏览器或身份服务配置不允许创建通行密钥，请检查服务地址和浏览器支持情况。';
   }
   return message || '添加通行密钥失败';
 }
@@ -1000,8 +1006,7 @@ export class WalletIdentitySettingsController {
       this.setStatus('钱包身份已验证；当前浏览器不支持通行密钥，暂不能用于无钱包应用登录');
       return null;
     }
-    const authenticatorType = options.authenticatorType === 'cross-platform' ? 'cross-platform' : 'platform';
-    const deviceName = (options.deviceName || '').trim() || this.defaultPasskeyDeviceName(authenticatorType);
+    const deviceName = (options.deviceName || '').trim() || '通行密钥';
     const identities = await this.wallet.listIdentities();
     const context = { identityId: identities?.selectedIdentityId, identityDid, identityDocument, password };
     const auth = await this.authorizeIdentityAction(endpoint, context, 'identity.passkey.register', { deviceName });
@@ -1009,7 +1014,6 @@ export class WalletIdentitySettingsController {
       identity: identityDid,
       identityDocument,
       deviceName,
-      authenticatorAttachment: authenticatorType,
       ...auth
     });
     const passkeyRequest = requested?.passkeyRequest;
@@ -1034,7 +1038,7 @@ export class WalletIdentitySettingsController {
         })),
         authenticatorSelection: {
           ...(passkeyRequest.authenticatorSelection || {}),
-          authenticatorAttachment: authenticatorType
+          userVerification: 'required'
         }
       }
     });
@@ -1045,7 +1049,7 @@ export class WalletIdentitySettingsController {
       identity: identityDid,
       requestId: passkeyRequest.requestId,
       deviceName,
-      authenticatorAttachment: credential.authenticatorAttachment || authenticatorType,
+      ...(credential.authenticatorAttachment ? { authenticatorAttachment: credential.authenticatorAttachment } : {}),
       credential: {
         id: credential.id,
         rawId: arrayBufferToBase64Url(credential.rawId),
@@ -1118,10 +1122,10 @@ export class WalletIdentitySettingsController {
     try {
       const endpoint = this.endpoint();
       if (!endpoint) throw new Error('请输入身份服务地址');
-      const { deviceName, authenticatorType } = this.readPasskeyRegisterForm();
+      const { deviceName } = this.readPasskeyRegisterForm();
       const { identityDid, identityDocument, password } = await this.selectedIdentityContext({ requireSigned: true });
       showWaiting();
-      const registered = await this.ensureIdentityPasskey(endpoint, identityDid, identityDocument, password, { deviceName, authenticatorType });
+      const registered = await this.ensureIdentityPasskey(endpoint, identityDid, identityDocument, password, { deviceName });
       if (!registered) throw new Error('当前浏览器不支持通行密钥，暂不能用于无钱包应用登录');
       hideWaiting();
       showSuccess('通行密钥已添加');
@@ -1139,35 +1143,24 @@ export class WalletIdentitySettingsController {
 
   readPasskeyRegisterForm() {
     const nameInput = document.getElementById('walletIdentityPasskeyDeviceNameInput');
-    const typeSelect = document.getElementById('walletIdentityPasskeyTypeSelect');
     const deviceName = (nameInput?.value || '').trim();
-    const authenticatorType = typeSelect?.value === 'cross-platform' ? 'cross-platform' : 'platform';
-    return { deviceName, authenticatorType };
+    return { deviceName };
   }
 
   resetPasskeyRegisterForm() {
     const nameInput = document.getElementById('walletIdentityPasskeyDeviceNameInput');
     if (nameInput) nameInput.value = '';
-    const typeSelect = document.getElementById('walletIdentityPasskeyTypeSelect');
-    if (typeSelect && typeSelect.value !== 'platform') {
-      typeSelect.value = 'platform';
-      typeSelect.dispatchEvent(new Event('change', { bubbles: true }));
-    }
     const errorText = document.getElementById('walletIdentityPasskeyAddError');
     if (errorText) errorText.textContent = '';
-  }
-
-  defaultPasskeyDeviceName(authenticatorType) {
-    return authenticatorType === 'cross-platform' ? '其他设备通行密钥' : '本机通行密钥';
   }
 
   passkeyTypeLabel(credential) {
     const attachment = credential?.authenticatorAttachment;
     if (attachment === 'platform') return '本机设备认证器';
-    if (attachment === 'cross-platform') return '手机扫码 / 安全密钥';
+    if (attachment === 'cross-platform') return '其他设备或安全密钥';
     const transports = Array.isArray(credential?.transports) ? credential.transports : [];
     if (transports.includes('internal')) return '本机设备认证器';
-    if (transports.includes('hybrid')) return '手机扫码';
+    if (transports.includes('hybrid')) return '其他设备或安全密钥';
     if (transports.some(t => t === 'usb' || t === 'nfc' || t === 'ble')) return '安全密钥';
     return '';
   }
@@ -1237,7 +1230,7 @@ export class WalletIdentitySettingsController {
         typeRow.className = 'identity-passkey-type-row';
         const typeKey = document.createElement('span');
         typeKey.className = 'identity-passkey-type-label';
-        typeKey.textContent = '类型';
+        typeKey.textContent = '创建方式';
         const typeValue = document.createElement('span');
         typeValue.className = 'identity-passkey-type-value';
         typeValue.textContent = typeLabel;
@@ -1341,7 +1334,7 @@ export class WalletIdentitySettingsController {
     try {
       const id = String(credentialId || '').trim();
       if (!id) throw new Error('缺少通行密钥凭证标识');
-      if (typeof globalThis.confirm === 'function' && !globalThis.confirm('确认撤销这个通行密钥？撤销后该凭证不能再用于无钱包应用登录。')) return;
+      if (typeof globalThis.confirm === 'function' && !globalThis.confirm('确认撤销这个通行密钥？撤销后，该凭证及其同步副本都将无法用于登录，其他独立通行密钥不受影响。')) return;
       const endpoint = this.endpoint();
       const context = await this.selectedIdentityContext({ requireSigned: true });
       const { identityDid, identityDocument } = context;

@@ -1,6 +1,16 @@
 // 界面中文 → 英文(由界面文字整体抽取后翻译;legacy-text.js 里人工维护的条目优先)。
 // 静态条目按整段文字匹配;模式条目里的 {0}、{1}… 匹配运行时的值,值本身如在词典里也会被翻译。
 export const extraEnglishText = Object.freeze({
+  "通行密钥名称（选填）": "Passkey name (optional)",
+  "如：我的手机、备用安全密钥": "e.g. My phone, backup security key",
+  "点击添加后，在浏览器或系统弹窗中选择本机设备、手机或安全密钥。可用方式由浏览器和系统决定。": "After selecting Add passkey, choose this device, a phone, or a security key in the browser or system dialog. Available options depend on your browser and operating system.",
+  "同一个钱包身份可以添加多个通行密钥。部分凭证提供方支持跨设备同步，同步后的通行密钥无需重复添加。请只在你信任的设备或密码管理器中创建。": "You can add multiple passkeys to the same Wallet Identity. Some providers sync passkeys across devices, so a synced passkey does not need to be added again. Only create passkeys on devices or in password managers you trust.",
+  "这个通行密钥已添加，无需重复添加。要增加备用方式，请在系统弹窗中选择其他设备或凭证提供方创建新的通行密钥。": "This passkey has already been added. To add a backup, choose another device or credential provider in the system dialog and create a new passkey.",
+  "未完成通行密钥创建，可能已取消、超时或设备暂不可用。请重试，或在系统弹窗中选择其他方式。": "Passkey creation was not completed. It may have been canceled or timed out, or the device may be unavailable. Try again or choose another option in the system dialog.",
+  "当前浏览器或身份服务配置不允许创建通行密钥，请检查服务地址和浏览器支持情况。": "The browser or identity service configuration does not allow passkey creation. Check the service address and browser support.",
+  "创建方式": "Created using",
+  "其他设备或安全密钥": "Another device or security key",
+
   "请求详情": "Request details",
   "钱包创建完成，可以签名。": "Wallet creation completed. Signing is available.",
   "钱包密钥已生成。": "Wallet keys have been generated.",
@@ -816,7 +826,7 @@ export const extraEnglishText = Object.freeze({
   "确认删除": "Confirm deletion",
   "确认取消": "Confirm cancellation",
   "确认撤销 TOTP 验证器？撤销后验证码不能再用于钱包身份确认。": "Revoke the TOTP authenticator? Once revoked, its codes can no longer be used to confirm your Wallet Identity.",
-  "确认撤销这个通行密钥？撤销后该凭证不能再用于无钱包应用登录。": "Revoke this passkey? Once revoked, this credential can no longer be used for wallet-free app sign-in.",
+  "确认撤销这个通行密钥？撤销后，该凭证及其同步副本都将无法用于登录，其他独立通行密钥不受影响。": "Revoke this passkey? This credential and its synced copies will no longer work for sign-in. Other independent passkeys are unaffected.",
   "确认重置": "Confirm reset",
   "私钥不能为空": "Private key cannot be empty",
   "私钥已复制": "Private key copied",
