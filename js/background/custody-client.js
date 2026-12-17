@@ -39,7 +39,7 @@ export class CustodyClient {
     return this._getToken ? await this._getToken() : '';
   }
 
-  async request(path, { method = 'GET', body, token: explicitToken } = {}) {
+  async request(path, { method = 'GET', body, token: explicitToken, signal } = {}) {
     const token = explicitToken || await this._resolveToken();
     const headers = { 'Content-Type': 'application/json' };
     if (token) {
@@ -47,6 +47,7 @@ export class CustodyClient {
     }
     const response = await fetch(buildUrl(this._endpoint, path), {
       method,
+      signal,
       headers,
       body: body ? JSON.stringify(body) : undefined,
       credentials: 'omit'
@@ -79,7 +80,9 @@ export class CustodyClient {
   }
 
   async listRecoverySecrets(token) {
-    return this.request('/api/v1/public/custody/recovery/secrets', { token });
+    return this.request('/api/v1/public/custody/recovery/secrets', {
+      token, signal: AbortSignal.timeout(15000)
+    });
   }
 
   async getRecoverySecret(walletId, token) {
@@ -95,9 +98,13 @@ export class CustodyClient {
     });
   }
 
-  async deleteSecret(walletId) {
-    return this.request(`/api/v1/public/custody/secrets/${encodeURIComponent(walletId)}`, {
-      method: 'DELETE'
+  async deleteSecret(walletId, expectedUpdatedAt) {
+    const id = String(walletId || '').trim();
+    if (!id) throw new Error('钱包标识不能为空');
+    if (!String(expectedUpdatedAt || '').trim()) throw new Error('CUSTODY_RECORD_CONFLICT');
+    return this.request(`/api/v1/public/custody/secrets/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      body: { expectedUpdatedAt }
     });
   }
 }

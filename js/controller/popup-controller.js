@@ -188,22 +188,28 @@ export class PopupController {
       return;
     }
 
-    const popupSessionState = await loadPopupSessionState().catch(() => null);
     let startupState;
     try {
       startupState = await this.wallet.getStartupState();
     } catch (error) {
-      console.error('[PopupController] 获取启动状态失败:', error);
-      showPage('unlockPage');
-      this.renderUnlockReason(null);
+      console.warn('[PopupController] 获取启动状态失败:', error);
+    }
+    // Only a consistent, explicit empty result may expose first-run actions.
+    if (typeof startupState?.initialized !== 'boolean' ||
+        typeof startupState?.unlocked !== 'boolean' ||
+        startupState.errors?.length || (!startupState.initialized && startupState.unlocked)) {
+      showPage('walletReadErrorPage');
       return;
     }
 
-    if (startupState?.errors?.length) {
-      console.warn('[PopupController] 启动状态检查存在异常:', startupState.errors);
-    }
+    const resumedRecovery = await this.welcomeController.resumeCustodyRecovery().catch(error => {
+      showError(`恢复授权失败：${error.message}`);
+      return false;
+    });
+    if (resumedRecovery) return;
 
-    if (startupState?.initialized === false) {
+    const popupSessionState = await loadPopupSessionState().catch(() => null);
+    if (!startupState.initialized) {
       if (popupSessionState?.pageId === 'importPage') {
         await this.restorePopupSessionState(popupSessionState);
         return;
@@ -222,14 +228,6 @@ export class PopupController {
       return;
     }
 
-    if (startupState?.initialized === true || startupState?.unlocked === false) {
-      showPage('unlockPage');
-      this.renderUnlockReason(null);
-      return;
-    }
-
-    // 两个状态查询都失败时，保守进入解锁页，避免误导用户看到新建/导入流程
-    console.warn('[PopupController] 启动状态未知，默认显示解锁页');
     showPage('unlockPage');
     this.renderUnlockReason(null);
   }
@@ -456,6 +454,7 @@ export class PopupController {
   }
 
   bindEvents() {
+    document.getElementById('retryWalletReadBtn')?.addEventListener('click', () => location.reload());
     this.bindBackEvents();
     this.bindWalletPageEvents();
     this.bindStorageEvents();
@@ -766,6 +765,7 @@ export class PopupController {
       mpcLogsPage: document.getElementById('mpcLogsPage')?.dataset?.returnPage || 'mpcDetailPage',
       walletIdentityDetailPage: 'settingsPage',
       walletIdentityPasskeyPage: 'walletIdentityDetailPage',
+      walletIdentityPasskeyAddPage: 'walletIdentityPasskeyPage',
       walletIdentityAuthenticatorPage: 'walletIdentityDetailPage',
       walletIdentityEditPage: document.getElementById('walletIdentityEditPage')?.dataset?.returnPage || 'walletIdentityDetailPage',
       backupSyncDetailPage: 'settingsPage',

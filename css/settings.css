@@ -50,6 +50,7 @@
 
 #walletIdentityDetailPage,
 #walletIdentityPasskeyPage,
+#walletIdentityPasskeyAddPage,
 #walletIdentityAuthenticatorPage,
 #walletIdentityEditPage {
   padding: 0;
@@ -60,6 +61,7 @@
 
 #walletIdentityDetailPage .page-header,
 #walletIdentityPasskeyPage .page-header,
+#walletIdentityPasskeyAddPage .page-header,
 #walletIdentityAuthenticatorPage .page-header,
 #walletIdentityEditPage .page-header {
   margin: 0;
@@ -71,6 +73,7 @@
 
 #walletIdentityDetailPage .settings-body,
 #walletIdentityPasskeyPage .settings-body,
+#walletIdentityPasskeyAddPage .settings-body,
 #walletIdentityAuthenticatorPage .settings-body,
 #walletIdentityEditPage .settings-body {
   flex: 1 1 auto;
@@ -101,7 +104,7 @@
   border-top: 1px solid #e5e7eb;
 }
 
-#walletIdentityPasskeyPage .identity-passkey-footer {
+#walletIdentityPasskeyAddPage .identity-passkey-footer {
   flex: 0 0 auto;
   display: grid;
   grid-template-columns: 1fr;
@@ -174,7 +177,7 @@
 #settingsPage .settings-section .btn,
 #walletIdentityDetailPage .settings-body .btn,
 #walletIdentityPasskeyPage .settings-body .btn,
-#walletIdentityPasskeyPage .identity-passkey-footer .btn,
+#walletIdentityPasskeyAddPage .identity-passkey-footer .btn,
 #walletIdentityAuthenticatorPage .settings-body .btn,
 #backupSyncDetailPage .settings-body .btn,
 #custodyDetailPage .settings-body .btn,
@@ -391,6 +394,13 @@
   word-break: break-word;
 }
 
+.custody-conflict-summary {
+  margin: 10px 0 0;
+  color: var(--color-danger, #b42318);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .identity-detail-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px; margin-top: 18px; }
 .wallet-identity-details .detail-label,
 .wallet-identity-details .detail-value { font-size: 13px; font-weight: 400; color: #374151; }
@@ -527,7 +537,9 @@
   border-radius: 4px;
 }
 
-.identity-passkey-id-row {
+.identity-passkey-id-row,
+.identity-passkey-type-row,
+.identity-passkey-time-item {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   gap: 8px;
@@ -538,13 +550,17 @@
   border: 1px solid #eef2f7;
 }
 
-.identity-passkey-id-label {
+.identity-passkey-id-label,
+.identity-passkey-type-label,
+.identity-passkey-time-label {
   color: #6b7280;
   font-size: 12px;
   font-weight: 600;
 }
 
-.identity-passkey-id-value {
+.identity-passkey-id-value,
+.identity-passkey-type-value,
+.identity-passkey-time-value {
   color: #374151;
   font-size: 12px;
   line-height: 1.35;
@@ -553,96 +569,34 @@
   text-align: right;
 }
 
-.identity-passkey-register-form {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 8px;
+#walletIdentityPasskeyPage .settings-heading-icon-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
 }
 
-.identity-passkey-field {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 4px;
-}
-
-.identity-passkey-field-label {
-  color: #6b7280;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.identity-passkey-input,
-.identity-passkey-select {
-  width: 100%;
-  box-sizing: border-box;
-  padding: 8px 10px;
-  border: 1px solid #e5e7eb;
-  border-radius: 6px;
-  font-size: 13px;
-  color: #374151;
-  background: #ffffff;
-}
-
-.identity-passkey-input:focus,
-.identity-passkey-select:focus {
-  outline: none;
-  border-color: #6366f1;
+#walletIdentityPasskeyPage .settings-heading-icon-btn svg {
+  width: 19px;
+  height: 19px;
 }
 
 .identity-passkey-type-hint {
-  margin: 0;
-  line-height: 1.4;
+  margin: 0 0 12px;
+  line-height: 1.6;
 }
 
-.identity-passkey-type-row {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 8px;
-  align-items: center;
-  padding: 7px 8px;
-  border-radius: 6px;
-  background: #ffffff;
-  border: 1px solid #eef2f7;
-}
-
-.identity-passkey-type-label {
-  color: #6b7280;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.identity-passkey-type-value {
-  color: #374151;
-  font-size: 12px;
-  line-height: 1.35;
-  text-align: right;
-  min-width: 0;
+#walletIdentityPasskeyAddError:not(:empty) {
+  margin-bottom: 12px;
+  color: #b91c1c;
+  font-size: 13px;
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
 
 .identity-passkey-time-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.identity-passkey-time-item {
-  min-width: 0;
-}
-
-.identity-passkey-time-label {
-  color: #6b7280;
-  font-size: 11px;
-  line-height: 1.35;
-}
-
-.identity-passkey-time-value {
-  display: block;
-  margin-top: 2px;
-  color: #374151;
-  font-size: 12px;
-  line-height: 1.35;
-  overflow-wrap: anywhere;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
 }
 
 .identity-passkey-meta {

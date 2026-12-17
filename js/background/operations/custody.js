@@ -11,19 +11,20 @@ import {
   updateUserSettings,
   getWallet,
   getAccountList,
-  getSelectedAccount,
-  getWalletAccounts,
   setSelectedAccountId,
   saveWallet,
   saveAccount
 } from '../../storage/index.js';
-import { getIdentities, saveIdentity, decryptIdentityKeyMaterial } from '../../storage/identity-storage.js';
-import { IdentityStorageKeys } from '../../storage/storage-keys.js';
-import { getValue, setValue } from '../../storage/storage-base.js';
+import { saveIdentity, decryptIdentityKeyMaterial } from '../../storage/identity-storage.js';
+import { IdentityStorageKeys, SettingsStorageKeys } from '../../storage/storage-keys.js';
+import { setValue, getStorage } from '../../storage/storage-base.js';
 import { validateIdentityDocument } from '../../common/identity/identity-document.js';
 import { getWalletMnemonic, getAccountPrivateKey, WALLET_TYPE } from '../vault.js';
 import { ensureTargetUcanToken } from '../target-ucan-manager.js';
 import { refreshIdentityCredentialsAfterRestore } from '../identity-presentation.js';
+import {
+  readCustodyBase, readCustodySelection, readCustodySnapshot, saveCustodyBase, removeCustodyBase, needsManualSync
+} from '../custody-snapshot.js';
 import { CustodyClient } from '../custody-client.js';
 import { handleImportHDWallet, handleSwitchAccount, deriveSubAccountByNamespace, handleImportPrivateKeyWalletByNamespace } from './wallet.js';
 
@@ -32,6 +33,11 @@ const DEFAULT_CUSTODY_UCAN_RESOURCE = 'custody';
 const DEFAULT_CUSTODY_UCAN_ACTION = 'write';
 const DEFAULT_CUSTODY_UCAN_TTL_HOURS = 24;
 const LEGACY_DEFAULT_WALLET_NAMES = new Set(['HD Wallet', 'Imported Wallet']);
+const CONFLICT = '云端备份已更新或已删除。请先导出本机钱包留存，再从云端恢复最新备份。';
+const VERSION_REQUIRED = '此设备缺少云端备份版本。请先导出本机钱包留存，再从云端恢复最新备份。';
+const UPGRADE_REQUIRED = '托管服务尚不支持版本校验。请等待服务升级后再同步或删除。';
+const MANUAL_SYNC = '密码或备份范围已变更。请确认本机资料完整后，点击“立即同步”更新备份。';
+const CONFIRM_RESTORED = '本机已恢复备份。请核对账户和身份，点击“立即同步”后才会自动备份。';
 
 export function resolveCustodyWalletName(wallet, accounts = []) {
   const storedName = String(wallet?.name || '').trim();
@@ -43,6 +49,17 @@ export function resolveCustodyWalletName(wallet, accounts = []) {
   return storedName;
 }
 
+async function custodyFailure(error, automatic = false) {
+  const message = error?.message === 'CUSTODY_RECORD_CONFLICT' ? CONFLICT : error?.message;
+  const persistent = [CONFLICT, VERSION_REQUIRED, UPGRADE_REQUIRED, MANUAL_SYNC].includes(message);
+  if (persistent || automatic) {
+    await updateUserSettings({
+      custodyLastConflict: persistent ? message : '自动备份失败，请检查托管设置并重试。'
+    }).catch(() => {});
+  }
+  return { success: false, error: message || '云端备份失败' };
+}
+
 function normalizeEndpoint(value) {
   return String(value || '').trim().replace(/\/+$/, '');
 }
@@ -52,30 +69,43 @@ function normalizeBearerToken(value) {
 }
 
 async function getCustodySettingsRaw() {
+  const key = SettingsStorageKeys.USER_SETTINGS;
+  const settings = (await getStorage(key))[key] || {};
   return {
-    enabled: Boolean(await getUserSetting('custodyEnabled', false)),
-    endpoint: await getUserSetting('custodyEndpoint', DEFAULT_CUSTODY_ENDPOINT),
-    ucanResource: await getUserSetting('custodyUcanResource', DEFAULT_CUSTODY_UCAN_RESOURCE),
-    ucanAction: await getUserSetting('custodyUcanAction', DEFAULT_CUSTODY_UCAN_ACTION),
-    ucanAudience: await getUserSetting('custodyUcanAudience', ''),
-    ucanToken: await getUserSetting('custodyUcanToken', ''),
-    lastBackupAt: await getUserSetting('custodyLastBackupAt', ''),
-    lastStatus: await getUserSetting('custodyLastStatus', null)
+    enabled: Boolean(settings.custodyEnabled),
+    endpoint: settings.custodyEndpoint ?? DEFAULT_CUSTODY_ENDPOINT,
+    ucanResource: settings.custodyUcanResource || DEFAULT_CUSTODY_UCAN_RESOURCE,
+    ucanAction: settings.custodyUcanAction || DEFAULT_CUSTODY_UCAN_ACTION,
+    ucanAudience: settings.custodyUcanAudience || '',
+    ucanToken: settings.custodyUcanToken || '',
+    lastBackupAt: settings.custodyLastBackupAt || '',
+    lastStatus: settings.custodyLastStatus || null,
+    lastConflict: settings.custodyLastConflict || ''
   };
 }
 
-function createClient(settings) {
-  return new CustodyClient({
-    endpoint: settings.endpoint,
-    getToken: async () => normalizeBearerToken(await getUserSetting('custodyUcanToken', ''))
-  });
+async function getCustodySettingsForDisplay() {
+  const settings = await getCustodySettingsRaw();
+  if (!settings.enabled || settings.lastConflict) return settings;
+  try {
+    const { account, boundAddress } = await getCustodySigningAccount();
+    const base = await readCustodyBase(normalizeEndpoint(settings.endpoint), account.walletId);
+    if (!base?.updatedAt || !base.walletId || (base.address && base.address !== boundAddress)) {
+      settings.lastConflict = VERSION_REQUIRED;
+    } else if (!base.digest) {
+      settings.lastConflict = CONFIRM_RESTORED;
+    }
+  } catch {
+    settings.lastConflict = '本地钱包资料不完整，已暂停云端备份。';
+  }
+  return settings;
 }
 
 async function ensureCustodyToken(options = {}) {
   const endpoint = normalizeEndpoint(
     options.endpoint || await getUserSetting('custodyEndpoint', DEFAULT_CUSTODY_ENDPOINT)
   );
-  const { account, boundAddress } = await getCustodySigningAccount();
+  const { account, boundAddress } = options.signer || await getCustodySigningAccount();
   return await ensureTargetUcanToken({
     endpoint,
     tokenSettingKey: 'custodyUcanToken',
@@ -96,35 +126,12 @@ async function ensureCustodyToken(options = {}) {
   });
 }
 
-export async function onCustodyUnlocked(password) {
-  const settings = await getCustodySettingsRaw();
-  if (!settings.enabled) return { enabled: false };
-  await ensureCustodyToken({
-    endpoint: settings.endpoint,
-    password,
-    resource: settings.ucanResource,
-    action: settings.ucanAction,
-    audience: settings.ucanAudience
-  });
-  return { enabled: true };
-}
-
-async function buildCustodyPayload(password) {
-  const { account } = await getCustodySigningAccount();
-  if (!account?.id || !account?.walletId) {
-    throw new Error('未找到钱包身份绑定的账户');
-  }
-  const wallet = await getWallet(account.walletId);
-  if (!wallet?.id) {
-    throw new Error('未找到当前钱包');
-  }
-
-  const accounts = (await getWalletAccounts(wallet.id))
-    .sort((a, b) => Number(a?.index || 0) - Number(b?.index || 0));
+async function buildCustodyPayload(password, account, snapshot) {
+  const { wallet, accounts, identities, selectedIdentityId, base } = snapshot;
+  const walletId = base?.walletId || wallet.id;
   const walletName = resolveCustodyWalletName(wallet, accounts);
   const keyItems = [];
   for (const item of accounts || []) {
-    if (!item?.id || !item.encryptedPrivateKey) continue;
     keyItems.push({
       accountId: item.id,
       index: Number.isInteger(Number(item.index)) && Number(item.index) >= 0 ? Number(item.index) : 0,
@@ -147,7 +154,7 @@ async function buildCustodyPayload(password) {
   const secret = {
     version: 2,
     wallet: {
-      id: wallet.id,
+      id: walletId,
       name: walletName,
       type: wallet.type || '',
       createdAt: wallet.createdAt || null,
@@ -155,16 +162,16 @@ async function buildCustodyPayload(password) {
     },
     mnemonic: wallet.type === 'hd' ? await getWalletMnemonic(wallet, password) : '',
     accounts: keyItems,
-    identities: Object.fromEntries(await Promise.all(Object.entries(await getIdentities()).map(async ([id, record]) => {
-      await decryptIdentityKeyMaterial(record, password);
-      return [id, record];
-    }))),
-    selectedIdentityId: await getValue(IdentityStorageKeys.SELECTED_IDENTITY),
+    identities,
+    selectedIdentityId,
     exportedAt: getTimestamp()
   };
+  // Never replace a recoverable snapshot with one our own importer rejects.
+  validateCustodySecret(secret);
+  await validateCustodyIdentityMaterials(identities, password);
 
   return {
-    walletId: wallet.id,
+    walletId,
     accountId: account.id,
     address: account.address || '',
     ciphertext: await encryptObject(secret, password),
@@ -180,9 +187,78 @@ async function buildCustodyPayload(password) {
   };
 }
 
+async function versionedClient(settings, signer, options) {
+  const endpoint = normalizeEndpoint(options.endpoint || settings.endpoint);
+  const { token } = await ensureCustodyToken({
+    endpoint, signer, password: options.password,
+    resource: options.ucanResource || settings.ucanResource,
+    action: options.ucanAction || settings.ucanAction,
+    audience: options.ucanAudience || settings.ucanAudience,
+    forceRefresh: Boolean(options.forceRefresh)
+  });
+  // Pin the token to this operation, even if the selected identity changes.
+  const client = new CustodyClient({ endpoint, getToken: () => token });
+  const status = await client.getStatus();
+  if (status?.versionedWrites !== true) throw new Error(UPGRADE_REQUIRED);
+  return { client, status };
+}
+
+async function uploadCustodySnapshot(settings, options, automatic = false) {
+  const endpoint = normalizeEndpoint(options.endpoint || settings.endpoint);
+  if (!endpoint) throw new Error('托管服务地址未配置');
+  const signer = await getCustodySigningAccount();
+  const { account, boundAddress } = signer;
+  const snapshot = await readCustodySnapshot(endpoint, account);
+  const { fingerprint, base } = snapshot;
+  if (base && (!base.updatedAt || !base.walletId || (base.address && base.address !== boundAddress))) {
+    throw new Error(VERSION_REQUIRED);
+  }
+  if (automatic) {
+    // Never create another backup just because the selected wallet changed.
+    if (!base?.digest || base.digest === fingerprint.digest) return null;
+    if (needsManualSync(base, fingerprint)) throw new Error(MANUAL_SYNC);
+  }
+
+  const { client, status } = await versionedClient(settings, signer, options);
+  if (!status.passkeyBound) throw new Error('打开托管服务前，请先绑定通行密钥');
+  if (!base) {
+    // Older devices may have generated a different local ID for this address.
+    // A list read must never grant permission to replace an existing record.
+    if (!Array.isArray(status.records) || status.records.some(record =>
+      record.walletId === account.walletId || String(record.address || '').toLowerCase() === boundAddress
+    )) throw new Error(VERSION_REQUIRED);
+  }
+  const payload = await buildCustodyPayload(options.password, account, snapshot);
+  const result = await client.upsertSecret({
+    ...payload,
+    ...(base ? { expectedUpdatedAt: base.updatedAt } : {})
+  });
+  if (result?.record?.walletId !== payload.walletId) throw new Error(VERSION_REQUIRED);
+  await saveCustodyBase(endpoint, account.walletId, result.record, fingerprint);
+  await updateUserSettings({
+    ...(!automatic && { custodyEnabled: true, custodyEndpoint: endpoint }),
+    custodyLastBackupAt: getTimestamp(),
+    custodyLastStatus: result.status || status,
+    custodyLastConflict: null
+  });
+  return result;
+}
+
+export async function onCustodyUnlocked(password) {
+  const settings = await getCustodySettingsRaw();
+  if (!settings.enabled) return { enabled: false };
+  try {
+    const result = await uploadCustodySnapshot(settings, { password }, true);
+    return { enabled: true, synchronized: Boolean(result) };
+  } catch (error) {
+    const failure = await custodyFailure(error, true);
+    throw new Error(failure.error);
+  }
+}
+
 export async function handleGetCustodySettings() {
   try {
-    return { success: true, settings: await getCustodySettingsRaw() };
+    return { success: true, settings: await getCustodySettingsForDisplay() };
   } catch (error) {
     return { success: false, error: error.message || 'Failed to get custody settings' };
   }
@@ -196,6 +272,11 @@ export async function handleUpdateCustodySettings(updates = {}) {
     }
     if ('endpoint' in updates) {
       sanitized.custodyEndpoint = normalizeEndpoint(updates.endpoint);
+      if (sanitized.custodyEndpoint !== normalizeEndpoint((await getCustodySettingsRaw()).endpoint)) {
+        sanitized.custodyLastConflict = null;
+        sanitized.custodyLastStatus = null;
+        sanitized.custodyLastBackupAt = '';
+      }
     }
     if ('ucanResource' in updates) {
       sanitized.custodyUcanResource = String(updates.ucanResource || '').trim() || DEFAULT_CUSTODY_UCAN_RESOURCE;
@@ -212,7 +293,7 @@ export async function handleUpdateCustodySettings(updates = {}) {
     if (Object.keys(sanitized).length > 0) {
       await updateUserSettings(sanitized);
     }
-    return { success: true, settings: await getCustodySettingsRaw() };
+    return { success: true, settings: await getCustodySettingsForDisplay() };
   } catch (error) {
     return { success: false, error: error.message || 'Failed to update custody settings' };
   }
@@ -225,17 +306,17 @@ export async function handleGetCustodyStatus(options = {}) {
     if (!endpoint) {
       throw new Error('托管服务地址未配置');
     }
-    await ensureCustodyToken({
+    const { token } = await ensureCustodyToken({
       endpoint,
       password: options.password,
       resource: settings.ucanResource,
       action: settings.ucanAction,
       audience: settings.ucanAudience
     });
-    const client = createClient({ ...settings, endpoint });
+    const client = new CustodyClient({ endpoint, getToken: () => token });
     const status = await client.getStatus();
     await updateUserSettings({ custodyLastStatus: status });
-    return { success: true, status, settings: await getCustodySettingsRaw() };
+    return { success: true, status, settings: await getCustodySettingsForDisplay() };
   } catch (error) {
     return { success: false, error: error.message || 'Failed to get custody status' };
   }
@@ -245,14 +326,14 @@ async function getAuthorizedCustodyClient(options = {}) {
   const settings = await getCustodySettingsRaw();
   const endpoint = normalizeEndpoint(options.endpoint || settings.endpoint);
   if (!endpoint) throw new Error('托管服务地址未配置');
-  await ensureCustodyToken({
+  const { token } = await ensureCustodyToken({
     endpoint,
     password: options.password,
     resource: settings.ucanResource,
     action: settings.ucanAction,
     audience: settings.ucanAudience
   });
-  return createClient({ ...settings, endpoint });
+  return new CustodyClient({ endpoint, getToken: () => token });
 }
 
 export async function handleListCustodySecrets(options = {}) {
@@ -399,37 +480,20 @@ export function resolveIdentityBoundAddress(record, chainKey = 'eip155:1') {
  * same subject.
  */
 export async function getCustodySigningAccount() {
-  // Prefer anchoring to the selected wallet identity's bound address (the
-  // decoupling fix), but gracefully fall back to the currently-selected
-  // account when no identity / account-link is in place — users without a
-  // wallet identity still get the legacy behaviour, and custody safety
-  // continues to be gated by the node's `passkeyBound` flag.
-  const selectedIdentityId = await getValue(IdentityStorageKeys.SELECTED_IDENTITY);
-  if (selectedIdentityId) {
-    const identities = await getIdentities();
-    const identity = identities?.[selectedIdentityId];
-    if (identity) {
-      const boundAddress = resolveIdentityBoundAddress(identity);
-      if (boundAddress) {
-        const accounts = await getAccountList();
-        const account = (accounts || []).find(item =>
-          item?.id && item?.address && compareAddresses(item.address, boundAddress, item.namespace || 'eip155'));
-        if (account) {
-          return {
-            account,
-            boundAddress: (normalizeAddressForFamily(account.address, account.namespace || 'eip155') || String(boundAddress)).toLowerCase()
-          };
-        }
-      }
-    }
-  }
-  const fallback = await getSelectedAccount();
-  if (!fallback?.id || !fallback?.address) {
+  // A missing bound account or failed storage read must never redirect
+  // a write or delete to the account currently selected in the popup.
+  const { identity, accounts, selectedAccountId } = await readCustodySelection();
+  const boundAddress = identity && resolveIdentityBoundAddress(identity);
+  const account = boundAddress
+    ? Object.values(accounts).find(item => item?.address &&
+      compareAddresses(item.address, boundAddress, item.namespace || 'eip155'))
+    : accounts[selectedAccountId];
+  if (!account?.id || !account?.address || !account.walletId) {
     throw new Error('未找到当前账户');
   }
   return {
-    account: fallback,
-    boundAddress: (normalizeAddressForFamily(fallback.address, fallback.namespace || 'eip155') || String(fallback.address)).toLowerCase()
+    account,
+    boundAddress: (normalizeAddressForFamily(account.address, account.namespace || 'eip155') || account.address).toLowerCase()
   };
 }
 
@@ -549,13 +613,15 @@ export async function handleRestoreCustodySecret(options = {}) {
     if (!password) throw new Error('请输入托管钱包密码');
 
     const recoveryToken = String(options.recoveryToken || '').trim();
+    const endpoint = normalizeEndpoint(options.endpoint || (await getCustodySettingsRaw()).endpoint);
     const client = recoveryToken
-      ? new CustodyClient({ endpoint: options.endpoint || (await getCustodySettingsRaw()).endpoint })
-      : await getAuthorizedCustodyClient(options);
+      ? new CustodyClient({ endpoint })
+      : await getAuthorizedCustodyClient({ ...options, endpoint });
     const record = recoveryToken
       ? await client.getRecoverySecret(walletId, recoveryToken)
       : await client.getSecret(walletId);
     if (!record?.ciphertext) throw new Error('托管记录缺少密文');
+    if (record.walletId !== walletId) throw new Error('托管记录与所选钱包不匹配');
     const material = validateCustodySecret(await decryptObject(record.ciphertext, password));
     await validateCustodyIdentityMaterials(material.identities, password);
     const result = await importOrReuseCustodyWallet(material, password);
@@ -585,6 +651,17 @@ export async function handleRestoreCustodySecret(options = {}) {
         console.warn('[Custody] restored wallet identity credentials were not synchronized:', identityCredentialsSyncError);
       }
     }
+    // A recovery grants a baseline for the original record. It must not
+    // enable automatic writes on a device that only requested a restore.
+    if (record.updatedAt) {
+      await saveCustodyBase(endpoint, result.wallet.id, record);
+    } else {
+      // A legacy restore invalidates any prior permission to auto-upload.
+      await removeCustodyBase(endpoint, result.wallet.id);
+    }
+    if (endpoint === normalizeEndpoint((await getCustodySettingsRaw()).endpoint)) {
+      await updateUserSettings({ custodyLastConflict: null });
+    }
     return { success: true, wallet: result.wallet, account: result.account, identityCredentialsSyncError };
   } catch (error) {
     return { success: false, error: error.message || 'Failed to restore custody secret' };
@@ -593,40 +670,11 @@ export async function handleRestoreCustodySecret(options = {}) {
 
 export async function handleEnableCustody(options = {}) {
   try {
-    const password = String(options.password || '');
-    if (!password) {
-      throw new Error('请输入钱包密码');
-    }
-    const settings = await getCustodySettingsRaw();
-    const endpoint = normalizeEndpoint(options.endpoint || settings.endpoint);
-    if (!endpoint) {
-      throw new Error('托管服务地址未配置');
-    }
-    await ensureCustodyToken({
-      endpoint,
-      password,
-      resource: options.ucanResource || settings.ucanResource,
-      action: options.ucanAction || settings.ucanAction,
-      audience: options.ucanAudience || settings.ucanAudience,
-      forceRefresh: Boolean(options.forceRefresh)
-    });
-    const client = createClient({ ...settings, endpoint });
-    const status = await client.getStatus();
-    if (!status?.passkeyBound) {
-      throw new Error('打开托管服务前，请先绑定通行密钥');
-    }
-
-    const payload = await buildCustodyPayload(password);
-    const result = await client.upsertSecret(payload);
-    await updateUserSettings({
-      custodyEnabled: true,
-      custodyEndpoint: endpoint,
-      custodyLastBackupAt: getTimestamp(),
-      custodyLastStatus: result?.status || status
-    });
+    if (!options.password) throw new Error('请输入钱包密码');
+    const result = await uploadCustodySnapshot(await getCustodySettingsRaw(), options);
     return { success: true, result, settings: await getCustodySettingsRaw() };
   } catch (error) {
-    return { success: false, error: error.message || 'Failed to enable custody' };
+    return custodyFailure(error);
   }
 }
 
@@ -634,25 +682,26 @@ export async function handleDisableCustody(options = {}) {
   try {
     const settings = await getCustodySettingsRaw();
     const endpoint = normalizeEndpoint(options.endpoint || settings.endpoint);
-    await ensureCustodyToken({
-      endpoint,
-      password: options.password,
-      resource: settings.ucanResource,
-      action: settings.ucanAction,
-      audience: settings.ucanAudience
-    });
-    const { account } = await getCustodySigningAccount();
-    const walletId = String(options.walletId || account?.walletId || '').trim();
-    if (walletId) {
-      const client = createClient({ ...settings, endpoint });
-      await client.deleteSecret(walletId);
+    const signer = await getCustodySigningAccount();
+    const localWalletId = signer.account.walletId;
+    const base = await readCustodyBase(endpoint, localWalletId);
+    if (!base?.updatedAt || !base.walletId ||
+        (options.walletId && ![localWalletId, base.walletId].includes(options.walletId)) ||
+        (base.address && base.address !== signer.boundAddress)) {
+      throw new Error(VERSION_REQUIRED);
     }
+    const { client } = await versionedClient(settings, signer, options);
+    const result = await client.deleteSecret(base.walletId, base.updatedAt);
+    if (result?.deleted !== true) throw new Error('未能确认云端备份已删除');
+    await removeCustodyBase(endpoint, localWalletId);
     await updateUserSettings({
       custodyEnabled: false,
-      custodyLastStatus: null
+      custodyLastBackupAt: '',
+      custodyLastStatus: null,
+      custodyLastConflict: null
     });
     return { success: true, settings: await getCustodySettingsRaw() };
   } catch (error) {
-    return { success: false, error: error.message || 'Failed to disable custody' };
+    return custodyFailure(error);
   }
 }

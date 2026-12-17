@@ -25,9 +25,16 @@
         </div>
       </div>
 
+      <div id="walletReadErrorPage" class="page hidden">
+        <h2>暂时无法读取钱包数据</h2>
+        <p class="info-text" role="alert">请重试。如果问题持续，请重启浏览器。请勿卸载插件、清除数据或重新创建钱包。</p>
+        <button id="retryWalletReadBtn" class="btn btn-primary" type="button">重新读取</button>
+      </div>
+
       <!-- 欢迎页面 -->
       <div id="welcomePage" class="page hidden">
         <h2 data-i18n="app.name">夜莺钱包</h2>
+        <p class="info-text">当前浏览器配置中没有钱包。之前用过钱包？请先确认浏览器个人资料和插件版本，再选择导入或云端恢复。</p>
         <button id="welcomeCreateWalletBtn" class="btn btn-primary" data-i18n="welcome.create">
           新建钱包
         </button>
@@ -1436,41 +1443,44 @@
       </div>
 
       <div id="walletIdentityPasskeyPage" class="page hidden">
-        <div class="page-header"><button id="walletIdentityPasskeyBackBtn" class="back-btn" type="button">←</button><h2>通行密钥（Passkey）</h2></div>
-        <div class="settings-body wallet-identity-details">
-          <p class="settings-card-description">通行密钥绑定到钱包身份 DID，可用于无钱包插件应用登录和部分托管授权。它不绑定单个钱包地址，也不能代替钱包身份控制密钥对敏感操作签名。</p>
-          <div class="identity-passkey-section">
-            <div class="identity-passkey-header">
-              <div>
-                <h3>已登记的通行密钥</h3>
-                <p id="walletIdentityPasskeyStatusPage" class="settings-hint">正在加载通行密钥...</p>
-              </div>
-              <button id="refreshWalletIdentityPasskeysBtn" class="settings-heading-icon-btn" type="button" aria-label="刷新通行密钥" title="刷新通行密钥">
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
-                  <path d="M21 3v6h-6"></path>
-                </svg>
-              </button>
-            </div>
-            <div id="walletIdentityPasskeyListPage" class="identity-passkey-list"></div>
+        <div class="page-header">
+          <button id="walletIdentityPasskeyBackBtn" class="back-btn" type="button">←</button>
+          <h2>通行密钥</h2>
+          <div class="page-actions">
+            <button id="refreshWalletIdentityPasskeysBtn" class="settings-heading-icon-btn" type="button" aria-label="刷新通行密钥" title="刷新通行密钥">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
+                <path d="M21 3v6h-6"></path>
+              </svg>
+            </button>
+            <button id="addWalletIdentityPasskeyBtn" class="settings-heading-icon-btn" type="button" aria-label="添加通行密钥" title="添加通行密钥">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"></path></svg>
+            </button>
           </div>
         </div>
-        <div class="identity-passkey-footer identity-detail-actions">
-          <div class="identity-passkey-register-form">
-            <label class="identity-passkey-field">
-              <span class="identity-passkey-field-label">通行密钥名称</span>
-              <input id="walletIdentityPasskeyDeviceNameInput" class="identity-passkey-input" type="text" maxlength="40" placeholder="如：我的 MacBook 通行密钥" autocomplete="off" />
-            </label>
-            <label class="identity-passkey-field">
-              <span class="identity-passkey-field-label">使用方式</span>
-              <select id="walletIdentityPasskeyTypeSelect" class="identity-passkey-select">
-                <option value="platform">本机设备认证器（Windows Hello、Touch ID 等）</option>
-                <option value="cross-platform">其他设备或安全密钥（如手机）</option>
-              </select>
-            </label>
-            <p class="settings-hint identity-passkey-type-hint">设备验证方式由浏览器和操作系统决定；部分凭证提供方支持同步，但是否同步由其决定。请为不同凭证选择对应方式；同一个通行密钥不能重复登记。</p>
+        <div class="settings-body">
+          <p id="walletIdentityPasskeyStatusPage" class="settings-hint" role="status">正在加载通行密钥...</p>
+          <div id="walletIdentityPasskeyListPage" class="identity-passkey-list"></div>
+        </div>
+      </div>
+
+      <div id="walletIdentityPasskeyAddPage" class="page hidden">
+        <div class="page-header">
+          <button id="walletIdentityPasskeyAddBackBtn" class="back-btn" type="button">←</button>
+          <h2>添加通行密钥</h2>
+        </div>
+        <div class="settings-body">
+          <div class="form-group">
+            <label for="walletIdentityPasskeyDeviceNameInput">通行密钥名称（选填）</label>
+            <input id="walletIdentityPasskeyDeviceNameInput" class="input" type="text" maxlength="40" placeholder="如：我的手机、备用安全密钥" autocomplete="off" />
           </div>
-          <button id="registerWalletIdentityPasskeyBtn" class="btn btn-primary">添加通行密钥</button>
+          <p id="walletIdentityPasskeyAddError" role="alert"></p>
+          <p class="settings-hint identity-passkey-type-hint">点击添加后，在浏览器或系统弹窗中选择本机设备、手机或安全密钥。可用方式由浏览器和系统决定。</p>
+          <p class="settings-hint identity-passkey-type-hint">同一个钱包身份可以添加多个通行密钥。部分凭证提供方支持跨设备同步，同步后的通行密钥无需重复添加。请只在你信任的设备或密码管理器中创建。</p>
+          <p class="settings-hint identity-passkey-type-hint">通行密钥绑定到钱包身份 DID，可用于无钱包插件应用登录和部分托管授权。它不绑定单个钱包地址，也不能代替钱包身份控制密钥对敏感操作签名。</p>
+        </div>
+        <div class="identity-passkey-footer">
+          <button id="registerWalletIdentityPasskeyBtn" class="btn btn-primary" type="button">添加通行密钥</button>
         </div>
       </div>
 
@@ -1795,7 +1805,7 @@
             <h2>云端密钥托管</h2>
           </div>
           <div class="settings-body">
-            <p class="settings-card-description">云端密钥托管会把加密后的恢复资料交给受信服务，方便你在新设备恢复钱包；服务不会看到你的明文私钥。</p>
+            <p class="settings-card-description">恢复资料在本机加密，托管服务看不到明文私钥。开启后，新增账户和身份变更会在下次解锁时同步。改密或删除账户、身份后，请核对资料并点击“立即同步”。</p>
             <div class="custody-summary" aria-live="polite">
               <div class="custody-summary-row"><span>托管服务</span><span class="custody-summary-value" id="custodyServiceName">夜莺密钥托管服务</span></div>
               <div class="custody-summary-row"><span>当前状态</span><span class="custody-summary-value" id="custodyStatusText">尚未配置</span></div>
@@ -1803,6 +1813,7 @@
               <div class="custody-summary-row"><span>托管记录</span><span class="custody-summary-value" id="custodyRecordSummary">暂无记录</span></div>
               <div class="custody-summary-row"><span>最近同步</span><span class="custody-summary-value" id="custodyLastSyncSummary">从未同步</span></div>
             </div>
+            <p class="custody-conflict-summary hidden" id="custodyConflictSummary" role="alert"></p>
             <div class="settings-row settings-action-grid">
               <button id="custodySyncBtn" class="btn btn-primary btn-small">立即同步</button>
               <button id="custodyConfigBtn" class="btn btn-secondary btn-small">高级设置</button>

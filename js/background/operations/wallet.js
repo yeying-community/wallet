@@ -60,7 +60,9 @@ import {
   clearTransactionsByAddress,
   ensureDefaultNetworks,
   saveSelectedNetworkName,
-  getNetworkConfigByKey
+  getNetworkConfigByKey,
+  getStorage,
+  MpcStorageKeys
 } from '../../storage/index.js';
 import { validateAccountName, validateUsername } from '../../config/validation-rules.js';
 import { encryptZhixingKeystore } from '../../chain/adapters/zhixing/keystore.js';
@@ -331,15 +333,30 @@ async function rememberUnlockedAccount(account, password) {
  */
 export async function isWalletInitialized() {
   try {
-    const wallets = await getWallets();
-    const mpcWallets = await repairMpcWalletNamesFromLocalSessions(await getMpcWalletList());
-    const obj = wallets || {};
-    const hasHdWallet = Object.keys(obj).length > 0;
-    const hasMpcWallet = Array.isArray(mpcWallets) && mpcWallets.length > 0;
-    return { success: true, initialized: hasHdWallet || hasMpcWallet };
+    // Initialization must distinguish a genuinely empty store from a failed
+    // read. getWallets()/getMpcWalletList() intentionally swallow read errors
+    // for best-effort UI use, so use the strict storage API here.
+    const keys = [WalletStorageKeys.WALLETS, MpcStorageKeys.MPC_WALLETS, WalletStorageKeys.ACCOUNTS];
+    const stored = await getStorage(keys);
+    if (!stored || typeof stored !== 'object' || Array.isArray(stored)) {
+      throw new Error('Wallet storage has an invalid format');
+    }
+    const [wallets, mpcWallets, accounts] = keys.map(key => {
+      const map = stored[key];
+      if (map === undefined) return {};
+      if (!map || typeof map !== 'object' || Array.isArray(map)) {
+        throw new Error('Wallet storage has an invalid format');
+      }
+      return map;
+    });
+    const initialized = Object.keys(wallets).length > 0 || Object.keys(mpcWallets).length > 0;
+    if (!initialized && Object.keys(accounts).length > 0) {
+      throw new Error('Wallet storage is incomplete');
+    }
+    return { success: true, initialized };
   } catch (error) {
     console.error('❌ Check wallet initialization failed:', error);
-    return { success: false, error: error.message };
+    return { success: false, initialized: null, error: error.message || 'Failed to read wallet storage' };
   }
 }
 

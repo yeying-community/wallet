@@ -28,7 +28,9 @@ function setupDom() {
     contactsPage: { tagName: 'div' },
     transferPage: { tagName: 'div' },
     unlockPage: { tagName: 'div' },
-    welcomePage: { tagName: 'div' },
+    welcomePage: { tagName: 'div', _classes: 'page hidden' },
+    walletReadErrorPage: { tagName: 'div', _classes: 'page hidden' },
+    importPage: { tagName: 'div', _classes: 'page hidden' },
     unlockPassword: { tagName: 'input' },
     recipientAddress: { tagName: 'input' },
     amount: { tagName: 'input' },
@@ -301,4 +303,41 @@ test('MPC 请求列表返回账户管理，请求详情返回请求列表', asyn
   assert.equal(getCurrentPage(), 'mpcWalletSignRequestsPage');
   await controller.handleBackNavigation();
   assert.equal(getCurrentPage(), 'accountsPage');
+});
+
+test('启动检查失败、缺少响应或状态冲突时，禁止进入新建或导入流程', async () => {
+  const wallet = fakeWallet();
+  const c = new PopupController({ wallet, transaction: {}, network: {}, token: {} });
+  c.resumePendingApproval = async () => false;
+  c.welcomeController.resumeCustodyRecovery = async () => false;
+  for (const state of [
+    null, { initialized: false, unlocked: null }, { initialized: false, unlocked: true },
+    { initialized: false, unlocked: false, errors: [{ type: 'IS_WALLET_INITIALIZED' }] },
+    { initialized: null, unlocked: false }, new Error('offline')
+  ]) {
+    wallet.getStartupState = async () => {
+      if (state instanceof Error) throw state;
+      return state;
+    };
+    elements.walletReadErrorPage.classList.add('hidden');
+    await c.showInitialPage();
+    assert.ok(!elements.walletReadErrorPage.classList.contains('hidden'));
+    assert.ok(elements.welcomePage.classList.contains('hidden'));
+    assert.ok(elements.importPage.classList.contains('hidden'));
+  }
+});
+
+test('空库启动优先续接恢复授权，无授权时显示欢迎页', async () => {
+  const c = new PopupController({ wallet: fakeWallet(), transaction: {}, network: {}, token: {} });
+  c.resumePendingApproval = async () => false;
+  const { showPage, getCurrentPage } = await import('../js/common/ui/index.js');
+  c.welcomeController.resumeCustodyRecovery = async () => {
+    showPage('importPage');
+    return true;
+  };
+  await c.showInitialPage();
+  assert.equal(getCurrentPage(), 'importPage');
+  c.welcomeController.resumeCustodyRecovery = async () => false;
+  await c.showInitialPage();
+  assert.equal(getCurrentPage(), 'welcomePage');
 });

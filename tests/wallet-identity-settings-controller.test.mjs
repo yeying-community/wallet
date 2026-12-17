@@ -22,8 +22,14 @@ function setup(extraElements = {}) {
     walletIdentityTotpCodeInput: { tagName: 'input' },
     setupWalletIdentityTotpBtn: { tagName: 'button' },
     revokeWalletIdentityTotpBtn: { tagName: 'button' },
+    walletIdentityPasskeyPage: { _classes: 'page hidden' },
+    walletIdentityPasskeyAddPage: { _classes: 'page hidden' },
+    walletIdentityPasskeyListPage: {},
+    walletIdentityPasskeyStatusPage: {},
+    walletIdentityPasskeyAddError: {},
+    addWalletIdentityPasskeyBtn: { tagName: 'button' },
+    registerWalletIdentityPasskeyBtn: { tagName: 'button' },
     walletIdentityPasskeyDeviceNameInput: { tagName: 'input', value: '' },
-    walletIdentityPasskeyTypeSelect: { tagName: 'select', value: 'platform' },
     ...extraElements
   });
   elements = dom.elements;
@@ -703,11 +709,11 @@ test('registerIdentityPasskey registers a new passkey from the verified identity
   assert.equal(fetchCalls.some(call => call.url.endsWith('/api/v1/public/identity/passkeys/register/confirm')), true);
 });
 
-test('registerIdentityPasskey passes the chosen authenticator type and custom device name', async () => {
+test('registerIdentityPasskey lets the browser choose the authenticator and reports the actual attachment', async () => {
   const endpoint = 'http://127.0.0.1:8100';
   elements.walletIdentityEndpointInput.value = endpoint;
+  elements.walletIdentityPasskeyAddPage.classList.remove('hidden');
   elements.walletIdentityPasskeyDeviceNameInput.value = '我的 iPhone';
-  elements.walletIdentityPasskeyTypeSelect.value = 'cross-platform';
   globalThis.PublicKeyCredential = function PublicKeyCredential() {};
   let createOptions = null;
   Object.defineProperty(globalThis, 'navigator', {
@@ -750,7 +756,7 @@ test('registerIdentityPasskey passes the chosen authenticator type and custom de
       return { ok: true, json: async () => ({ code: 0, data: { credentialId: 'credential-2' } }) };
     }
     if (String(url).includes('/passkeys/list')) {
-      return { ok: true, json: async () => ({ code: 0, data: { credentials: [] } }) };
+      return { ok: true, json: async () => ({ code: 0, data: { credentials: [{ credentialId: 'credential-2', deviceName: '我的 iPhone' }] } }) };
     }
     return { ok: false, status: 404, json: async () => ({ code: 404, message: 'not found' }) };
   };
@@ -766,22 +772,239 @@ test('registerIdentityPasskey passes the chosen authenticator type and custom de
 
   await controller.registerIdentityPasskey();
 
-  // The chosen attachment reaches navigator.credentials.create, preserving the server's other options.
-  assert.equal(createOptions.publicKey.authenticatorSelection.authenticatorAttachment, 'cross-platform');
+  // Leave authenticator choice to the browser while requiring user verification.
+  assert.equal(Object.hasOwn(createOptions.publicKey.authenticatorSelection, 'authenticatorAttachment'), false);
+  assert.equal(createOptions.publicKey.authenticatorSelection.userVerification, 'required');
   assert.equal(createOptions.publicKey.authenticatorSelection.residentKey, 'preferred');
-  // The register request carries the chosen attachment + custom device name for Node to persist.
+  // The registration request does not restrict authenticator choice.
   const requestCall = fetchCalls.find(call => call.url.endsWith('/passkeys/register/request'));
-  assert.equal(requestCall.body.authenticatorAttachment, 'cross-platform');
+  assert.equal(Object.hasOwn(requestCall.body, 'authenticatorAttachment'), false);
   assert.equal(requestCall.body.deviceName, '我的 iPhone');
   // The confirm reports the real attachment from the credential + the same device name.
   const confirmCall = fetchCalls.find(call => call.url.endsWith('/passkeys/register/confirm'));
   assert.equal(confirmCall.body.authenticatorAttachment, 'cross-platform');
   assert.equal(confirmCall.body.deviceName, '我的 iPhone');
-  // The register form name field is cleared after a successful registration.
+  assert.equal(elements.walletIdentityPasskeyPage.classList.contains('hidden'), false);
+  assert.equal(elements.walletIdentityPasskeyAddPage.classList.contains('hidden'), true);
+  assert.equal(elements.walletIdentityPasskeyListPage.querySelector('.identity-passkey-name').textContent, '我的 iPhone');
+  assert.equal(elements.registerWalletIdentityPasskeyBtn.disabled, false);
   assert.equal(elements.walletIdentityPasskeyDeviceNameInput.value, '');
 });
 
-test('renderIdentityPasskeys labels the authenticator type', () => {
+function passkeyRegistrationHarness({ attachment, createError, password = 'wallet-password', signError, confirmError, selection = {} } = {}) {
+  elements.walletIdentityEndpointInput.value = 'https://node.test';
+  const requests = [];
+  const options = [];
+  const credentials = [];
+  globalThis.PublicKeyCredential = function PublicKeyCredential() {};
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { credentials: { create: async (value) => {
+      options.push(value);
+      if (createError) throw createError;
+      return {
+        id: `credential-${options.length}`,
+        rawId: new Uint8Array([options.length]).buffer,
+        type: 'public-key',
+        authenticatorAttachment: attachment,
+        response: {
+          attestationObject: new Uint8Array([4, 5, 6]).buffer,
+          clientDataJSON: new Uint8Array([7, 8, 9]).buffer,
+          getTransports: () => attachment === 'platform' ? ['internal'] : ['hybrid']
+        },
+        getClientExtensionResults: () => ({})
+      };
+    } } }
+  });
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    requests.push({ url: String(url), body });
+    let data;
+    if (String(url).endsWith('/actions/challenge')) {
+      data = { signingPayload: { challengeId: `action-${requests.length}`, identity: 'did:yeying:wid_1', action: body.action } };
+    } else if (String(url).endsWith('/register/request')) {
+      data = { passkeyRequest: {
+        requestId: `registration-${options.length}`, challenge: 'AQID',
+        rp: { id: 'node.test', name: 'Node' },
+        user: { id: 'BAUG', name: 'did:yeying:wid_1' },
+        pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+        excludeCredentials: credentials.map(credential => ({ id: credential.id, transports: ['internal'] })),
+        authenticatorSelection: selection
+      } };
+    } else if (String(url).endsWith('/register/confirm')) {
+      if (confirmError) return { ok: false, json: async () => ({ code: 1, message: confirmError }) };
+      credentials.push({ ...body.credential, credentialId: body.credential.id, deviceName: body.deviceName });
+      data = { credentialId: body.credential.id };
+    } else if (String(url).endsWith('/passkeys/list')) {
+      data = { credentials };
+    } else {
+      throw new Error(`Unexpected request ${url}`);
+    }
+    return { ok: true, json: async () => ({ code: 0, data }) };
+  };
+  const controller = new WalletIdentitySettingsController({
+    wallet: {
+      listIdentities: async () => ({ selectedIdentityId: 'wid_1' }),
+      exportIdentityDocument: async () => ({ document: { id: 'did:yeying:wid_1' } }),
+      signIdentityDocument: async document => document,
+      signIdentityAction: async payload => {
+        if (signError) throw signError;
+        return { challengeId: payload.challengeId, signature: 'signed-action' };
+      }
+    },
+    requestPassword: async () => password
+  });
+  controller.bindEvents();
+  return { controller, requests, options, credentials };
+}
+
+for (const attachment of ['platform', 'cross-platform', null]) {
+  test(`browser-selected attachment ${attachment} is reported without restricting registration`, async () => {
+    const { controller, requests, options } = passkeyRegistrationHarness({ attachment });
+    await controller.registerIdentityPasskey();
+
+    const request = requests.find(item => item.url.endsWith('/register/request')).body;
+    const confirm = requests.find(item => item.url.endsWith('/register/confirm')).body;
+    assert.equal(Object.hasOwn(request, 'authenticatorAttachment'), false);
+    assert.equal(Object.hasOwn(options[0].publicKey.authenticatorSelection, 'authenticatorAttachment'), false);
+    assert.equal(options[0].publicKey.authenticatorSelection.userVerification, 'required');
+    assert.equal(request.deviceName, '通行密钥');
+    assert.equal(confirm.deviceName, request.deviceName);
+    assert.equal(confirm.authenticatorAttachment, attachment || undefined);
+    assert.equal(Object.hasOwn(confirm, 'authenticatorAttachment'), Boolean(attachment));
+    assert.equal(request.authorization.signature, 'signed-action');
+    assert.equal(request.audience, 'https://node.test');
+  });
+}
+
+for (const userVerification of [undefined, 'preferred', 'discouraged']) {
+  test(`registration always requires user verification when server returns ${userVerification}`, async () => {
+    const { controller, options } = passkeyRegistrationHarness({
+      selection: { userVerification, residentKey: 'required', requireResidentKey: true }
+    });
+    await controller.registerIdentityPasskey();
+    const key = options[0].publicKey;
+    assert.equal(key.authenticatorSelection.userVerification, 'required');
+    assert.equal(key.authenticatorSelection.residentKey, 'required');
+    assert.equal(key.authenticatorSelection.requireResidentKey, true);
+    assert.equal(key.rp.id, 'node.test');
+    assert.deepEqual([...new Uint8Array(key.challenge)], [1, 2, 3]);
+    assert.deepEqual([...new Uint8Array(key.user.id)], [4, 5, 6]);
+  });
+}
+
+test('registration preserves a server authenticator restriction', async () => {
+  const { controller, options } = passkeyRegistrationHarness({
+    selection: { authenticatorAttachment: 'platform', userVerification: 'required' }
+  });
+  await controller.registerIdentityPasskey();
+  assert.equal(options[0].publicKey.authenticatorSelection.authenticatorAttachment, 'platform');
+});
+
+test('server duplicate credential response keeps the form and provides an actionable explanation', async () => {
+  const { controller, credentials } = passkeyRegistrationHarness({ confirmError: 'IDENTITY_PASSKEY_DUPLICATE_CREDENTIAL' });
+  elements.addWalletIdentityPasskeyBtn.click();
+  elements.walletIdentityPasskeyDeviceNameInput.value = '备用';
+  await controller.registerIdentityPasskey();
+  assert.equal(credentials.length, 0);
+  assert.equal(elements.walletIdentityPasskeyDeviceNameInput.value, '备用');
+  assert.equal(elements.walletIdentityPasskeyAddPage.classList.contains('hidden'), false);
+  assert.match(elements.walletIdentityPasskeyAddError.textContent, /这个通行密钥已添加/);
+  assert.equal(elements.registerWalletIdentityPasskeyBtn.disabled, false);
+});
+
+test('a canceled browser prompt can be retried successfully without reentering the name', async () => {
+  const { controller, requests } = passkeyRegistrationHarness({
+    createError: Object.assign(new Error('Canceled'), { name: 'NotAllowedError' })
+  });
+  elements.addWalletIdentityPasskeyBtn.click();
+  elements.walletIdentityPasskeyDeviceNameInput.value = '备用';
+  await controller.registerIdentityPasskey();
+  assert.equal(elements.walletIdentityPasskeyDeviceNameInput.value, '备用');
+  navigator.credentials.create = async () => ({
+    id: 'new-credential', rawId: new Uint8Array([1]).buffer, type: 'public-key',
+    response: { attestationObject: new Uint8Array([2]).buffer, clientDataJSON: new Uint8Array([3]).buffer },
+    getClientExtensionResults: () => ({})
+  });
+  await controller.registerIdentityPasskey();
+  assert.equal(requests.filter(item => item.url.endsWith('/register/request')).length, 2);
+  assert.equal(requests.filter(item => item.url.endsWith('/register/confirm')).length, 1);
+  assert.equal(elements.walletIdentityPasskeyListPage.querySelector('.identity-passkey-name').textContent, '备用');
+  assert.equal(elements.walletIdentityPasskeyPage.classList.contains('hidden'), false);
+  assert.equal(elements.walletIdentityPasskeyAddError.textContent, '');
+});
+
+test('adding two independent passkeys preserves both and carries credential exclusions', async () => {
+  const { controller, requests, options, credentials } = passkeyRegistrationHarness({ attachment: 'platform' });
+  elements.walletIdentityPasskeyDeviceNameInput.value = '电脑';
+  await controller.registerIdentityPasskey();
+  elements.addWalletIdentityPasskeyBtn.click();
+  elements.walletIdentityPasskeyDeviceNameInput.value = '备用';
+  await controller.registerIdentityPasskey();
+
+  assert.equal(credentials.length, 2);
+  assert.notEqual(credentials[0].credentialId, credentials[1].credentialId);
+  assert.deepEqual(elements.walletIdentityPasskeyListPage.children.map(item => item.querySelector('.identity-passkey-name').textContent), ['电脑', '备用']);
+  assert.equal(requests.filter(item => item.url.endsWith('/actions/challenge')).length, 2);
+  assert.equal(options[1].publicKey.excludeCredentials.length, 1);
+  const excluded = options[1].publicKey.excludeCredentials[0];
+  assert.equal(excluded.type, 'public-key');
+  assert.deepEqual(excluded.transports, ['internal']);
+  assert.deepEqual(new Uint8Array(excluded.id), new Uint8Array(Buffer.from(credentials[0].id, 'base64url')));
+});
+
+for (const [name, expectedMessage] of [
+  ['NotAllowedError', /可能已取消、超时或设备暂不可用/],
+  ['InvalidStateError', /这个通行密钥已添加/],
+  ['SecurityError', /检查服务地址和浏览器支持情况/]
+]) {
+  test(`${name} retains the form, enables retry and never confirms registration`, async () => {
+    const { controller, requests, credentials } = passkeyRegistrationHarness({ createError: Object.assign(new Error('browser error'), { name }) });
+    elements.addWalletIdentityPasskeyBtn.click();
+    elements.walletIdentityPasskeyDeviceNameInput.value = '备用手机';
+    await controller.registerIdentityPasskey();
+
+    assert.equal(elements.walletIdentityPasskeyAddPage.classList.contains('hidden'), false);
+    assert.equal(elements.walletIdentityPasskeyDeviceNameInput.value, '备用手机');
+    assert.match(elements.walletIdentityPasskeyAddError.textContent, expectedMessage);
+    assert.equal(elements.registerWalletIdentityPasskeyBtn.disabled, false);
+    assert.equal(requests.some(item => item.url.endsWith('/register/confirm')), false);
+    assert.equal(credentials.length, 0);
+  });
+}
+
+test('canceling password confirmation prevents passkey registration', async () => {
+  const { controller, requests, options } = passkeyRegistrationHarness({ password: null });
+  await controller.registerIdentityPasskey();
+  assert.equal(requests.length, 0);
+  assert.equal(options.length, 0);
+  assert.equal(elements.registerWalletIdentityPasskeyBtn.disabled, false);
+});
+
+test('failing identity action signing prevents passkey creation', async () => {
+  const { controller, requests, options } = passkeyRegistrationHarness({ signError: new Error('签名失败') });
+  await controller.registerIdentityPasskey();
+  assert.equal(requests.length, 1);
+  assert.equal(requests.some(item => item.url.endsWith('/register/request')), false);
+  assert.equal(options.length, 0);
+});
+
+test('duplicate submission is ignored until the active registration completes', async () => {
+  const { controller, requests, credentials } = passkeyRegistrationHarness();
+  let finishPassword;
+  controller.requestPassword = () => new Promise(resolve => { finishPassword = resolve; });
+  const first = controller.registerIdentityPasskey();
+  await new Promise(resolve => setImmediate(resolve));
+  await controller.registerIdentityPasskey();
+  assert.equal(elements.registerWalletIdentityPasskeyBtn.disabled, true);
+  finishPassword('wallet-password');
+  await first;
+  assert.equal(requests.filter(item => item.url.endsWith('/register/request')).length, 1);
+  assert.equal(credentials.length, 1);
+  assert.equal(elements.registerWalletIdentityPasskeyBtn.disabled, false);
+});
+
+test('renderIdentityPasskeys describes creation without assuming future device availability', () => {
   const dom = createDocument({
     walletIdentityPasskeyListPage: { tagName: 'div' }
   });
@@ -797,9 +1020,9 @@ test('renderIdentityPasskeys labels the authenticator type', () => {
   const [platformItem, phoneItem] = elements.walletIdentityPasskeyListPage.children;
   // typeRow is inserted right after the top line (before the ID row).
   assert.equal(platformItem.children[1].className, 'identity-passkey-type-row');
-  assert.equal(platformItem.children[1].children[0].textContent, '类型');
+  assert.equal(platformItem.children[1].children[0].textContent, '创建方式');
   assert.equal(platformItem.children[1].children[1].textContent, '本机设备认证器');
-  assert.equal(phoneItem.children[1].children[1].textContent, '手机扫码');
+  assert.equal(phoneItem.children[1].children[1].textContent, '其他设备或安全密钥');
 });
 
 
@@ -835,12 +1058,19 @@ test('registerIdentityPasskey explains WebAuthn exclusion of a synced credential
     },
     requestPassword: async () => 'wallet-password'
   });
-  let status = '';
-  controller.setPasskeyStatus = (value) => { status = value; };
+  controller.bindEvents();
+  elements.walletIdentityPasskeyStatusPage.textContent = '已登记 1 个通行密钥';
+  elements.addWalletIdentityPasskeyBtn.click();
+  elements.walletIdentityPasskeyDeviceNameInput.value = '我的 iPhone';
 
   await controller.registerIdentityPasskey();
 
-  assert.match(status, /已同步的现有通行密钥/);
+  assert.equal(elements.walletIdentityPasskeyAddPage.classList.contains('hidden'), false);
+  assert.match(elements.walletIdentityPasskeyAddError.textContent, /这个通行密钥已添加/);
+  assert.doesNotMatch(elements.walletIdentityPasskeyAddError.textContent, /当前手机/);
+  assert.equal(elements.walletIdentityPasskeyStatusPage.textContent, '已登记 1 个通行密钥');
+  assert.equal(elements.walletIdentityPasskeyDeviceNameInput.value, '我的 iPhone');
+  assert.equal(elements.registerWalletIdentityPasskeyBtn.disabled, false);
 });
 
 test('renderIdentityPasskeys shows structured passkey cards', () => {

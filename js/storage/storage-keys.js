@@ -77,6 +77,7 @@ export const PermissionStorageKeys = {
 
 // ==================== 设置相关 ====================
 export const SettingsStorageKeys = {
+  CUSTODY_BASES: 'custody_bases',          // 本机已上传或已恢复的云端记录版本
   USER_SETTINGS: 'user_settings'           // 用户设置
 };
 
