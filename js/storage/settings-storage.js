@@ -4,7 +4,7 @@
  */
 
 import { SettingsStorageKeys } from './storage-keys.js';
-import { getMap, setMap } from './storage-base.js';
+import { getMap, setMap, mutateMap } from './storage-base.js';
 import { logError } from '../common/errors/index.js';
 
 /**
@@ -59,9 +59,7 @@ export async function getUserSetting(key, defaultValue = null) {
 */
 export async function updateUserSetting(key, value) {
   try {
-    const settings = await getUserSettings();
-    settings[key] = value;
-    await saveUserSettings(settings);
+    await mutateMap(SettingsStorageKeys.USER_SETTINGS, settings => { settings[key] = value; });
     console.log('✅ User setting updated:', key);
   } catch (error) {
     logError('settings-storage-update-item', error);
@@ -76,9 +74,7 @@ export async function updateUserSetting(key, value) {
 */
 export async function deleteUserSetting(key) {
   try {
-    const settings = await getUserSettings();
-    delete settings[key];
-    await saveUserSettings(settings);
+    await mutateMap(SettingsStorageKeys.USER_SETTINGS, settings => { delete settings[key]; });
     console.log('✅ User setting deleted:', key);
   } catch (error) {
     logError('settings-storage-delete-item', error);
@@ -108,9 +104,7 @@ export async function resetUserSettings() {
 */
 export async function updateUserSettings(updates) {
   try {
-    const settings = await getUserSettings();
-    const newSettings = { ...settings, ...updates };
-    await saveUserSettings(newSettings);
+    await mutateMap(SettingsStorageKeys.USER_SETTINGS, settings => Object.assign(settings, updates));
     console.log('✅ User settings updated:', Object.keys(updates).length);
   } catch (error) {
     logError('settings-storage-update-batch', error);

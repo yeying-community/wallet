@@ -25,9 +25,16 @@
         </div>
       </div>
 
+      <div id="walletReadErrorPage" class="page hidden">
+        <h2>暂时无法读取钱包数据</h2>
+        <p class="info-text" role="alert">请重试。如果问题持续，请重启浏览器。请勿卸载插件、清除数据或重新创建钱包。</p>
+        <button id="retryWalletReadBtn" class="btn btn-primary" type="button">重新读取</button>
+      </div>
+
       <!-- 欢迎页面 -->
       <div id="welcomePage" class="page hidden">
         <h2 data-i18n="app.name">夜莺钱包</h2>
+        <p class="info-text">当前浏览器配置中没有钱包。之前用过钱包？请先确认浏览器个人资料和插件版本，再选择导入或云端恢复。</p>
         <button id="welcomeCreateWalletBtn" class="btn btn-primary" data-i18n="welcome.create">
           新建钱包
         </button>
@@ -1798,7 +1805,7 @@
             <h2>云端密钥托管</h2>
           </div>
           <div class="settings-body">
-            <p class="settings-card-description">云端密钥托管会把加密后的恢复资料交给受信服务，方便你在新设备恢复钱包；服务不会看到你的明文私钥。</p>
+            <p class="settings-card-description">恢复资料在本机加密，托管服务看不到明文私钥。开启后，新增账户和身份变更会在下次解锁时同步。改密或删除账户、身份后，请核对资料并点击“立即同步”。</p>
             <div class="custody-summary" aria-live="polite">
               <div class="custody-summary-row"><span>托管服务</span><span class="custody-summary-value" id="custodyServiceName">夜莺密钥托管服务</span></div>
               <div class="custody-summary-row"><span>当前状态</span><span class="custody-summary-value" id="custodyStatusText">尚未配置</span></div>
@@ -1806,6 +1813,7 @@
               <div class="custody-summary-row"><span>托管记录</span><span class="custody-summary-value" id="custodyRecordSummary">暂无记录</span></div>
               <div class="custody-summary-row"><span>最近同步</span><span class="custody-summary-value" id="custodyLastSyncSummary">从未同步</span></div>
             </div>
+            <p class="custody-conflict-summary hidden" id="custodyConflictSummary" role="alert"></p>
             <div class="settings-row settings-action-grid">
               <button id="custodySyncBtn" class="btn btn-primary btn-small">立即同步</button>
               <button id="custodyConfigBtn" class="btn btn-secondary btn-small">高级设置</button>

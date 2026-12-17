@@ -25,6 +25,7 @@ globalThis.chrome = {
 };
 
 const { deleteMapItem, getMap, setMapItem } = await import('../js/storage/storage-base.js');
+const { updateUserSetting, updateUserSettings, deleteUserSetting, getUserSettings } = await import('../js/storage/settings-storage.js');
 
 test.beforeEach(() => {
   for (const key of Object.keys(data)) delete data[key];
@@ -53,4 +54,16 @@ test('同一 Map 的删除与写入按调用顺序生效', async () => {
   ]);
 
   assert.deepEqual(await getMap('wallets'), { new: { name: 'new' } });
+});
+
+test('并发保存弹窗位置、托管状态和删除旧设置不会丢失其他字段', async () => {
+  await updateUserSettings({ language: 'zh', obsolete: true });
+  await Promise.all([
+    updateUserSetting('popupBounds', { width: 380, height: 600 }),
+    updateUserSettings({ custodyEnabled: true, custodyLastBackupAt: 123 }),
+    deleteUserSetting('obsolete')
+  ]);
+  assert.deepEqual(await getUserSettings(), {
+    language: 'zh', popupBounds: { width: 380, height: 600 }, custodyEnabled: true, custodyLastBackupAt: 123
+  });
 });

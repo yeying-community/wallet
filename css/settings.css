@@ -394,6 +394,13 @@
   word-break: break-word;
 }
 
+.custody-conflict-summary {
+  margin: 10px 0 0;
+  color: var(--color-danger, #b42318);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .identity-detail-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px; margin-top: 18px; }
 .wallet-identity-details .detail-label,
 .wallet-identity-details .detail-value { font-size: 13px; font-weight: 400; color: #374151; }

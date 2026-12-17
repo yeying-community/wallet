@@ -28,15 +28,15 @@ export class WalletDomain extends BaseDomain {
 
   /**
    * 检查钱包是否已初始化
-   * @returns {boolean} 是否已初始化
+   * @returns {Promise<boolean|null>} 读取失败时返回 null
    */
   async isInitialized() {
     try {
       const result = await this._sendMessage(WalletMessageType.IS_WALLET_INITIALIZED);
-      return result.initialized;
+      return result?.success !== false && typeof result?.initialized === 'boolean' ? result.initialized : null;
     } catch (error) {
       console.error('[WalletDomain] 检查初始化状态失败:', error);
-      return false;
+      return null;
     }
   }
 
@@ -129,7 +129,14 @@ export class WalletDomain extends BaseDomain {
     let lastUnlockRequest = null;
 
     if (initializedResult.status === 'fulfilled') {
-      initialized = Boolean(initializedResult.value?.initialized);
+      if (initializedResult.value?.success !== false && typeof initializedResult.value?.initialized === 'boolean') {
+        initialized = initializedResult.value.initialized;
+      } else {
+        errors.push({
+          type: WalletMessageType.IS_WALLET_INITIALIZED,
+          message: initializedResult.value?.error || 'Invalid initialization status response'
+        });
+      }
     } else {
       errors.push({
         type: WalletMessageType.IS_WALLET_INITIALIZED,
@@ -138,9 +145,16 @@ export class WalletDomain extends BaseDomain {
     }
 
     if (walletStateResult.status === 'fulfilled') {
-      unlocked = Boolean(walletStateResult.value?.unlocked);
-      chainId = walletStateResult.value?.chainId || null;
-      lastUnlockRequest = walletStateResult.value?.lastUnlockRequest || null;
+      if (walletStateResult.value?.success !== false && typeof walletStateResult.value?.unlocked === 'boolean') {
+        unlocked = walletStateResult.value.unlocked;
+        chainId = walletStateResult.value?.chainId || null;
+        lastUnlockRequest = walletStateResult.value?.lastUnlockRequest || null;
+      } else {
+        errors.push({
+          type: WalletMessageType.GET_WALLET_STATE,
+          message: 'Invalid wallet state response'
+        });
+      }
     } else {
       errors.push({
         type: WalletMessageType.GET_WALLET_STATE,

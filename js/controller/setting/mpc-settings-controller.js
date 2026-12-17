@@ -318,6 +318,7 @@ export class MpcSettingsController {
   openCustodyDetailPage() {
     this.renderCustodySettings(this.custodySettings || {});
     showPage('custodyDetailPage');
+    void this.loadCustodySettings();
   }
 
   openMpcDetailPage() {
@@ -484,6 +485,7 @@ export class MpcSettingsController {
     const passkeyStatus = document.getElementById('custodyPasskeyStatus');
     const recordSummary = document.getElementById('custodyRecordSummary');
     const lastSyncSummary = document.getElementById('custodyLastSyncSummary');
+    const conflictSummary = document.getElementById('custodyConflictSummary');
     const syncButton = document.getElementById('custodySyncBtn');
 
     const endpoint = settings.endpoint || DEFAULT_CUSTODY_ENDPOINT;
@@ -506,6 +508,12 @@ export class MpcSettingsController {
         recordSummary.textContent = count ? `${count} 份${last}` : '暂无记录';
       }
       if (lastSyncSummary) lastSyncSummary.textContent = settings.lastBackupAt ? formatLocaleDateTime(settings.lastBackupAt) : '从未同步';
+    }
+    if (conflictSummary) {
+      const conflict = String(settings.lastConflict || '').trim();
+      conflictSummary.textContent = conflict;
+      conflictSummary.classList.toggle('hidden', !conflict);
+      conflictSummary.setAttribute('role', 'alert');
     }
   }
 
@@ -589,6 +597,7 @@ export class MpcSettingsController {
       showSuccess('托管数据已同步');
     } catch (error) {
       showError(`同步失败: ${error.message}`);
+      await this.loadCustodySettings();
     } finally {
       hideWaiting();
     }
@@ -619,6 +628,7 @@ export class MpcSettingsController {
       console.error('[MpcSettings] 更新托管开关失败:', error);
       if (toggle) toggle.checked = !enabled;
       showError((enabled ? '开启失败: ' : '关闭失败: ') + error.message);
+      await this.loadCustodySettings();
     } finally {
       hideWaiting();
     }

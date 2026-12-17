@@ -7,7 +7,7 @@ import { createStorageError, logError } from '../common/errors/index.js';
 
 const mapMutationQueues = new Map();
 
-async function mutateMap(key, mutation) {
+export async function mutateMap(key, mutation) {
   const previous = mapMutationQueues.get(key) || Promise.resolve();
   const current = previous.catch(() => {}).then(async () => {
     const result = await getStorage(key);

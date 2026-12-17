@@ -9,7 +9,10 @@ const storageData = {};
 globalThis.chrome = {
   storage: {
     local: {
-      async get(key) { if (key === null) return { ...storageData }; return { [key]: storageData[key] }; },
+      async get(keys) {
+        if (keys === null) return structuredClone(storageData);
+        return Object.fromEntries((Array.isArray(keys) ? keys : [keys]).map(key => [key, structuredClone(storageData[key])]));
+      },
       async set(values) { Object.assign(storageData, values); },
       async remove(keys) { for (const key of (Array.isArray(keys) ? keys : [keys])) delete storageData[key]; },
       async clear() { Object.keys(storageData).forEach(key => delete storageData[key]); }
@@ -69,7 +72,19 @@ test('getCustodySigningAccount falls back to the selected account when no identi
   assert.equal(boundAddress, addr.toLowerCase());
 });
 
-test('getCustodySigningAccount throws only when no account is available at all', async () => {
+test('missing identity data or a missing bound account cannot redirect custody to the selected account', async () => {
+  await saveAccount({ id: 'other', address: '0x2222222222222222222222222222222222222222', walletId: 'w2' });
+  await setSelectedAccountId('other');
+  await setValue(IdentityStorageKeys.SELECTED_IDENTITY, 'wid_1');
+  await assert.rejects(getCustodySigningAccount(), /资料不完整/);
+  await saveIdentity('wid_1', {
+    document: { walletIdentityId: 'wid_1' },
+    credentials: [walletAccountCredential('0x1111111111111111111111111111111111111111')]
+  });
+  await assert.rejects(getCustodySigningAccount(), /未找到当前账户/);
+});
+
+test('getCustodySigningAccount throws when no account is available', async () => {
   // Selected identity without a bound address AND no accounts/selection → the
   // final guard throws. (Unreachable in practice: a wallet always has an account.)
   await saveIdentity('wid_x', { document: { walletIdentityId: 'wid_x' }, credentials: [] });

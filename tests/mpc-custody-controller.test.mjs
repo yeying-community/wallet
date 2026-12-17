@@ -70,3 +70,26 @@ test('handleCustodySync lets backend refresh passkey binding state', async () =>
   assert.equal(custodyEnabled, true);
   assert.equal(elements.globalToast.textContent, '托管数据已同步');
 });
+
+test('renderCustodySettings exposes a saved cloud backup conflict as an alert', () => {
+  const { document, elements } = createDocument({
+    custodyEnabledToggle: { tagName: 'input' },
+    custodyEndpointInput: { tagName: 'input' },
+    custodyStatusText: { tagName: 'span' },
+    custodyPasskeyStatus: { tagName: 'span' },
+    custodyRecordSummary: { tagName: 'span' },
+    custodyLastSyncSummary: { tagName: 'span' },
+    custodyConflictSummary: { tagName: 'p' },
+    custodySyncBtn: { tagName: 'button' }
+  });
+  globalThis.document = document;
+  const controller = new MpcSettingsController({ wallet: {} });
+
+  controller.renderCustodySettings({ lastConflict: '云端备份已在其他设备更新，请先恢复后重试。' });
+  assert.equal(elements.custodyConflictSummary.textContent, '云端备份已在其他设备更新，请先恢复后重试。');
+  assert.equal(elements.custodyConflictSummary.classList.contains('hidden'), false);
+  assert.equal(elements.custodyConflictSummary.getAttribute('role'), 'alert');
+
+  controller.renderCustodySettings({});
+  assert.equal(elements.custodyConflictSummary.classList.contains('hidden'), true);
+});

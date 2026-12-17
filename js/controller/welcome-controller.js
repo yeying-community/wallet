@@ -99,7 +99,6 @@ export class WelcomeController {
   }
 
   bindEvents() {
-    this.resumeCustodyRecovery().catch((error) => showError(`恢复授权失败：${error.message}`));
     const createBtn = document.getElementById('welcomeCreateWalletBtn');
     if (createBtn) {
       createBtn.addEventListener('click', () => {
@@ -162,7 +161,7 @@ export class WelcomeController {
       const { walletRecoveryAuthorization } = await chrome.storage.local.get('walletRecoveryAuthorization');
       if (!walletRecoveryAuthorization?.token) {
         if (custodyRecoveryReturnPage) await chrome.storage.local.remove('custodyRecoveryReturnPage');
-        return;
+        return false;
       }
       const expiresAt = Number(walletRecoveryAuthorization.expiresAt || 0);
       const expiresAtMs = expiresAt > 1e12 ? expiresAt : expiresAt * 1000;
@@ -173,8 +172,7 @@ export class WelcomeController {
       // The popup can close after the callback page returns. Keep a valid
       // recovery token resumable so reopening the popup continues at the
       // wallet-selection page instead of requiring a second passkey login.
-      await this.loadCustodyRecoveryRecords();
-      return;
+      return await this.loadCustodyRecoveryRecords();
     }
     const { walletRecoveryPkce } = await chrome.storage.local.get('walletRecoveryPkce');
     try {
@@ -187,6 +185,7 @@ export class WelcomeController {
       const endpoint = normalizeIdentityNodeEndpoint(walletRecoveryPkce.endpoint) || this.identityNodeEndpoint();
       const response = await fetch(`${endpoint}/api/v1/public/identity/authorize/exchange`, {
         method: 'POST',
+        signal: AbortSignal.timeout(15000),
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           code: callback.code,
@@ -209,7 +208,7 @@ export class WelcomeController {
         }
       });
       showSuccess('身份验证完成，请确认要恢复的钱包身份');
-      await this.loadCustodyRecoveryRecords();
+      return await this.loadCustodyRecoveryRecords();
     } catch (error) {
       await this.clearCustodyRecoveryState();
       throw error;
@@ -287,6 +286,7 @@ export class WelcomeController {
     document.getElementById('importWalletPasswordGroup')?.classList.add('hidden');
     const importButton = document.getElementById('importBtn');
     if (importButton) importButton.textContent = '开始恢复';
+    return true;
   }
 
   async restoreSelectedCustodyWallet() {
