@@ -38,12 +38,12 @@ export class SettingController {
       try {
         await setLocale(select.value);
         select.value = getLocale();
-        globalThis.window?.refreshWalletSelects?.();
       } catch (error) {
         console.error('[i18n] language switch failed:', error);
         select.value = getLocale();
       } finally {
         select.disabled = false;
+        globalThis.window?.refreshWalletSelects?.();
       }
     });
     for (const locale of SUPPORTED_LOCALES) {
