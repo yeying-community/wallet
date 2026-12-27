@@ -176,9 +176,10 @@ export class PopupController {
   async init() {
     await this.networkController?.prefillNetworkLabels?.();
     await this.networkController?.syncSelectedNetwork?.();
+    // The home screen becomes interactive while its balances are still loading.
+    this.bindEvents();
     await this.showInitialPage();
     this.initCustomSelects();
-    this.bindEvents();
     bindPopupSessionPersistence({ getCurrentPage });
   }
 
@@ -221,6 +222,8 @@ export class PopupController {
     if (startupState?.unlocked === true) {
       showPage('walletPage');
       await this.refreshWalletData();
+      // An explicit navigation during refresh takes precedence over the saved page.
+      if (getCurrentPage() !== 'walletPage') return;
       if (await this.restoreCreateWalletDraft()) {
         return;
       }
