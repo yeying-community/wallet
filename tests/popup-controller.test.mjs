@@ -2,7 +2,7 @@
  * PopupController 集成测试（DOM stub + mock wallet/network）
  * 运行：npm test
  *
- * 故意不调用 init() / bindEvents()（依赖全 DOM；UI 全量 mock 不实际）。本文件只验
+ * 启动时序测试只绑定首页事件，其他测试覆盖
  * 委派路由：openXxxPage 委派到子 controller + showPage；lockWallet / refreshWalletData
  * 委派到子 controller；handleNetworkChanged 委派给 account/balance/tokens。
  *
@@ -20,7 +20,10 @@ function setupDom() {
   // popup-controller 通过 showPage 切页（document.querySelectorAll('.page') + getElementById）；
   // 提供常见 page 占位、tokensContent、unlockPassword 等委派方法访问的 ID。
   const doc = createDocument({
-    walletPage: { tagName: 'div' },
+    walletPage: { tagName: 'div', _classes: 'page hidden' },
+    walletHeaderMenuBtn: { tagName: 'button' },
+    walletHeaderMenu: { tagName: 'div', _classes: 'hidden' },
+    settingsBtn: { tagName: 'button' },
     accountsPage: { tagName: 'div' },
     settingsPage: { tagName: 'div' },
     backupSyncLogsPage: { tagName: 'div' },
@@ -91,6 +94,32 @@ async function importController() {
 let PopupController;
 test.beforeEach(async () => {
   if (!PopupController) PopupController = await importController();
+});
+
+test('启动刷新尚未结束时首次点击就能进入设置，刷新结束后保留用户选择', async () => {
+  const { getCurrentPage } = await import('../js/common/ui/index.js');
+  const wallet = fakeWallet();
+  wallet.getStartupState = async () => ({ initialized: true, unlocked: true, errors: [] });
+  const c = new PopupController({ wallet, transaction: {}, network: {}, token: {} });
+  document.addEventListener = () => {};
+  c.networkController = {};
+  c.resumePendingApproval = async () => false;
+  c.welcomeController.resumeCustodyRecovery = async () => false;
+  c.bindEvents = () => c.bindWalletPageEvents();
+  c.settingController.loadBackupSyncSettings = async () => {};
+  c.settingController.loadMpcSettings = async () => {};
+  c.settingController.loadCustodySettings = async () => {};
+  c.refreshWalletData = async () => {
+    assert.equal(getCurrentPage(), 'walletPage');
+    elements.walletHeaderMenuBtn.click();
+    assert.equal(elements.walletHeaderMenuBtn.getAttribute('aria-expanded'), 'true');
+    elements.settingsBtn.click();
+    assert.equal(getCurrentPage(), 'settingsPage');
+  };
+  c.restoreCreateWalletDraft = async () => assert.fail('用户已切换页面，不应恢复旧草稿');
+  c.restorePopupSessionState = async () => assert.fail('用户已切换页面，不应恢复旧页面');
+  await c.init();
+  assert.equal(getCurrentPage(), 'settingsPage');
 });
 
 test('openAccountsPage：调 accountsListController.loadWalletList', async () => {
