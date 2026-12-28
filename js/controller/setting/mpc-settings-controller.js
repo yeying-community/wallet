@@ -485,7 +485,6 @@ export class MpcSettingsController {
     const passkeyStatus = document.getElementById('custodyPasskeyStatus');
     const recordSummary = document.getElementById('custodyRecordSummary');
     const lastSyncSummary = document.getElementById('custodyLastSyncSummary');
-    const conflictSummary = document.getElementById('custodyConflictSummary');
     const syncButton = document.getElementById('custodySyncBtn');
 
     const endpoint = settings.endpoint || DEFAULT_CUSTODY_ENDPOINT;
@@ -509,8 +508,10 @@ export class MpcSettingsController {
       }
       if (lastSyncSummary) lastSyncSummary.textContent = settings.lastBackupAt ? formatLocaleDateTime(settings.lastBackupAt) : '从未同步';
     }
-    if (conflictSummary) {
-      const conflict = String(settings.lastConflict || '').trim();
+    const conflict = String(settings.lastConflict || '').trim();
+    for (const id of ['custodyConflictSummary', 'custodyToggleHint']) {
+      const conflictSummary = document.getElementById(id);
+      if (!conflictSummary) continue;
       conflictSummary.textContent = conflict;
       conflictSummary.classList.toggle('hidden', !conflict);
       conflictSummary.setAttribute('role', 'alert');
@@ -594,7 +595,7 @@ export class MpcSettingsController {
       if (!result?.success) throw new Error(result?.error || '同步失败');
       this.custodySettings = result.settings || this.custodySettings;
       this.renderCustodySettings(this.custodySettings);
-      showSuccess('托管数据已同步');
+      showSuccess(result.result?.linkedExisting ? '已关联云端备份，原备份未改动' : '托管数据已同步');
     } catch (error) {
       showError(`同步失败: ${error.message}`);
       await this.loadCustodySettings();
@@ -623,7 +624,8 @@ export class MpcSettingsController {
         this.custodySettings = result.settings;
         this.renderCustodySettings(result.settings);
       }
-      showSuccess(enabled ? '云端密钥托管已开启' : '云端密钥托管已关闭');
+      const message = enabled ? '云端密钥托管已开启' : '云端密钥托管已关闭';
+      showSuccess(result.result?.linkedExisting ? '已关联云端备份，原备份未改动' : message);
     } catch (error) {
       console.error('[MpcSettings] 更新托管开关失败:', error);
       if (toggle) toggle.checked = !enabled;

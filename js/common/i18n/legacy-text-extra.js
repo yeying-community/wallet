@@ -1,6 +1,12 @@
 // 界面中文 → 英文(由界面文字整体抽取后翻译;legacy-text.js 里人工维护的条目优先)。
 // 静态条目按整段文字匹配;模式条目里的 {0}、{1}… 匹配运行时的值,值本身如在词典里也会被翻译。
 export const extraEnglishText = Object.freeze({
+  "已关联云端备份，原备份未改动": "Linked the existing backup. Cloud data is unchanged.",
+  "本机尚未关联云端备份。请点击“立即同步”，用钱包密码核对已有备份。": "This device is not linked to a cloud backup yet. Select Sync now and enter your wallet password to check for an existing backup.",
+  "本机尚未关联云端备份。请重新开启托管，钱包会先核对已有备份。": "This device is not linked to a cloud backup yet. Turn custody on again to check for an existing backup first.",
+  "无法确定对应的云端备份。请先导出本机钱包留存，再到“账户管理 → 导入钱包 → 云端恢复”核对备份。": "Could not identify the matching cloud backup. Export a local copy first, then review the backup under Manage accounts → Import wallet → Cloud recovery.",
+  "本机与云端的钱包、账户或身份资料有差异。请先导出本机钱包留存，再到“账户管理 → 导入钱包 → 云端恢复”核对备份。": "Wallet, account or identity data differs from the cloud backup. Export a local copy first, then review the backup under Manage accounts → Import wallet → Cloud recovery.",
+  "无法用当前密码核对已有备份。请先导出本机钱包留存，再到“账户管理 → 导入钱包 → 云端恢复”使用备份时的密码。": "Could not verify the backup with your current password. Export a local copy first, then use the original backup password under Manage accounts → Import wallet → Cloud recovery.",
   "云端备份已更新或已删除。请先导出本机钱包留存，再从云端恢复最新备份。": "The cloud backup has changed or been deleted. Export a local copy before restoring the latest available backup.",
   "此设备缺少云端备份版本。请先导出本机钱包留存，再从云端恢复最新备份。": "This device has no backup version. Export a local copy before restoring the latest cloud backup.",
   "托管服务尚不支持版本校验。请等待服务升级后再同步或删除。": "The service does not support version checks yet. Wait for an upgrade before syncing or deleting backups.",

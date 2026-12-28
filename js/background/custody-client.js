@@ -54,7 +54,8 @@ export class CustodyClient {
     });
     const data = await parseJsonResponse(response);
     if (!response.ok) {
-      throw new Error(data?.message || data?.error || response.statusText || `HTTP ${response.status}`);
+      const error = new Error(data?.message || data?.error || response.statusText || `HTTP ${response.status}`);
+      throw Object.assign(error, { status: response.status });
     }
     if (data && typeof data.code === 'number' && Object.prototype.hasOwnProperty.call(data, 'data')) {
       if (data.code !== 0) {
