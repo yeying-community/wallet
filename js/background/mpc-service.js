@@ -3,6 +3,7 @@
  */
 
 import { encryptObject, decryptObject } from '../common/crypto/index.js';
+import { withStorageWrite } from '../storage/storage-base.js';
 import { normalizeAddressForFamily, addressDidMethod } from '../common/chain/address-normalize.js';
 import { generateId } from '../common/utils/index.js';
 import { getTimestamp } from '../common/utils/time-utils.js';
@@ -4740,7 +4741,7 @@ class MpcService {
   async reencryptDeviceKeys(oldPassword, newPassword) {
     const prepared = await this.preparePasswordChange(oldPassword, newPassword);
     if (!prepared.updated) return { updated: false };
-    await setStorage(prepared.storageItems);
+    await withStorageWrite(() => setStorage(prepared.storageItems));
     this.completePasswordChange(prepared);
     return { updated: true };
   }

@@ -15,26 +15,34 @@ function map(data, key) {
 
 function checkWallets({ wallets, accounts, identities, selectedIdentity }) {
   const indices = new Map();
+  const highestIndexByWallet = new Map();
   for (const [id, account] of Object.entries(accounts)) {
     if (account?.id !== id || !Object.hasOwn(wallets, account.walletId) ||
-        !account.address || !account.encryptedPrivateKey || !Number.isInteger(account.index) ||
-        account.index < 0) throw new Error(incomplete);
+        !account.address || !account.encryptedPrivateKey || !Number.isSafeInteger(account.index) ||
+        account.index < 0 || account.index >= 0x80000000) throw new Error(incomplete);
     const seen = indices.get(account.walletId) || new Set();
     if (seen.has(account.index)) throw new Error(incomplete);
     seen.add(account.index);
     indices.set(account.walletId, seen);
+    highestIndexByWallet.set(account.walletId, Math.max(highestIndexByWallet.get(account.walletId) ?? -1, account.index));
   }
   for (const [id, wallet] of Object.entries(wallets)) {
     const count = indices.get(id)?.size;
-    if (wallet?.id !== id || !count || (wallet.accountCount != null && wallet.accountCount !== count) ||
+    const highWaterCount = (highestIndexByWallet.get(id) ?? -1) + 1;
+    if (wallet?.id !== id || !count ||
+        (wallet.accountCount != null && ![count, highWaterCount].includes(wallet.accountCount)) ||
         (wallet.type === 'hd' && !wallet.encryptedMnemonic) ||
         !['hd', 'imported'].includes(wallet.type)) throw new Error(incomplete);
+    // Older WebDAV syncs stored the highest derivation index plus one here.
+    // Deleted indices are intentionally not restored, so this derived UI field
+    // can exceed the number of account records on valid existing wallets.
+    // The account map is authoritative and new snapshots normalize the count.
+    wallet.accountCount = count;
   }
   if (selectedIdentity && !Object.hasOwn(identities, selectedIdentity)) throw new Error(incomplete);
   for (const [id, identity] of Object.entries(identities)) {
-    if (!id || identity?.document?.walletIdentityId !== id || !identity.encryptedKeyMaterial) {
-      throw new Error(incomplete);
-    }
+    if (!id || !identity || typeof identity !== 'object' || Array.isArray(identity) ||
+        (identity.document?.walletIdentityId && identity.document.walletIdentityId !== id)) throw new Error(incomplete);
   }
 }
 

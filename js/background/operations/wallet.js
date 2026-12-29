@@ -1390,7 +1390,7 @@ export async function assertLocalPassword(snapshot, password) {
     const [account] = Object.values(snapshot.accounts);
     if (account) await getAccountPrivateKey(account, password);
     else {
-      const [identity] = Object.values(snapshot.identities);
+      const [identity] = Object.values(snapshot.identities).filter(item => item?.encryptedKeyMaterial);
       if (identity) await decryptIdentityKeyMaterial(identity, password);
     }
   } catch {
@@ -1421,8 +1421,7 @@ export async function planWalletRestore(snapshot, source, password) {
     ? await importHDWalletByNamespace(name, source.mnemonic, password, first)
     : await importPrivateKeyWalletByNamespace(name, source.privateKeys[0], password, first);
   if (!preview) throw new Error('不支持备份中的账户类型');
-  const existing = Object.values(snapshot.accounts);
-  const find = account => existing.find(item =>
+  const find = account => Object.values(snapshot.accounts).find(item =>
     (item.namespace || 'eip155') === (account.namespace || 'eip155') &&
     compareAddresses(item.address, account.address, account.namespace || 'eip155'));
   const firstAccount = first.index === 0 ? preview.mainAccount
@@ -1438,7 +1437,7 @@ export async function planWalletRestore(snapshot, source, password) {
     wallet.name = source.name || wallet.name;
     snapshot.wallets[wallet.id] = wallet;
   }
-  const local = existing.filter(item => item.walletId === wallet.id);
+  const local = Object.values(snapshot.accounts).filter(item => item.walletId === wallet.id);
   const restored = [];
   let imported = 0;
   for (const meta of sorted) {
@@ -1483,10 +1482,51 @@ export async function planIdentityRestore(snapshot, identity, keys, password) {
   const { encryptedKeyMaterial, privateJwk, recoveryPrivateJwk, ...profile } = identity;
   if (Object.hasOwn(snapshot.identities, id)) {
     const existing = snapshot.identities[id];
-    const localKeys = validateIdentityKeyMaterial(existing, await decryptIdentityKeyMaterial(existing, password));
-    if (canonicalize(localKeys) !== canonicalize(keys)) throw new Error('本机与备份的身份密钥不一致，已停止恢复');
-    const { encryptedKeyMaterial: localCipher, ...localProfile } = existing;
-    return { record: existing, preserved: canonicalize(profile) !== canonicalize(localProfile), added: false };
+    if (existing.encryptedKeyMaterial) {
+      const localKeys = validateIdentityKeyMaterial(existing, await decryptIdentityKeyMaterial(existing, password));
+      if (canonicalize(localKeys) !== canonicalize(keys)) throw new Error('本机与备份的身份密钥不一致，已停止恢复');
+    } else if (
+      (existing.publicJwk?.x && existing.publicJwk.x !== keys.privateJwk.x) ||
+      (existing.recoveryPublicJwk?.x && existing.recoveryPublicJwk.x !== keys.recoveryPrivateJwk.x) ||
+      (existing.document?.controllers || []).some(item => item?.status === 'active' &&
+        item?.purposes?.includes('manage') && item.publicKey !== keys.privateJwk.x) ||
+      (existing.document?.recovery?.publicKey && existing.document.recovery.publicKey !== keys.recoveryPrivateJwk.x)
+    ) {
+      throw new Error('本机与备份的身份密钥不一致，已停止恢复');
+    }
+    const localCipher = existing.encryptedKeyMaterial;
+    const localProfile = { ...existing };
+    delete localProfile.encryptedKeyMaterial;
+    delete localProfile.privateJwk;
+    delete localProfile.recoveryPrivateJwk;
+    const record = { ...profile, ...localProfile };
+    const remoteCredentials = Array.isArray(profile.credentials) ? profile.credentials : [];
+    const localCredentials = Array.isArray(localProfile.credentials) ? localProfile.credentials : [];
+    const credentials = new Map();
+    for (const item of [...remoteCredentials, ...localCredentials]) {
+      const token = item?.credential || item?.jwt || (typeof item === 'string' ? item : '');
+      const key = typeof token === 'string' && token ? token : canonicalize(item);
+      credentials.set(key, item);
+    }
+    record.credentials = Array.from(credentials.values());
+    try {
+      validateIdentityDocument(record.document);
+    } catch {
+      record.document = profile.document;
+    }
+    record.encryptedKeyMaterial = localCipher || await encryptObject(keys, password);
+    validateIdentityKeyMaterial(record, keys);
+    const comparableLocal = { ...localProfile };
+    const comparableRemote = { ...profile };
+    delete comparableLocal.credentials;
+    delete comparableRemote.credentials;
+    const preserved = Object.keys(comparableLocal).some(key =>
+      Object.hasOwn(comparableRemote, key) && canonicalize(comparableLocal[key]) !== canonicalize(comparableRemote[key]));
+    const comparableRecord = { ...record };
+    delete comparableRecord.encryptedKeyMaterial;
+    const updated = !localCipher || canonicalize(comparableRecord) !== canonicalize(localProfile);
+    snapshot.identities[id] = record;
+    return { record, preserved, added: false, updated };
   }
   const record = { ...profile, encryptedKeyMaterial: await encryptObject(keys, password) };
   snapshot.identities[id] = record;
@@ -1559,7 +1599,7 @@ export async function handleImportAccountsFile(file, localPassword, options = {}
         }
         const plan = await planIdentityRestore(snapshot, identity, decrypted.keyMaterial, localPassword);
         preserved ||= plan.preserved;
-        identitiesChanged ||= plan.added;
+        identitiesChanged ||= plan.added || plan.updated;
         if (plan.added) importedIdentities++;
         identitiesToImport.push(plan.record);
       } catch (error) {

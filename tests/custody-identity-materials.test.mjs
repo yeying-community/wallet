@@ -128,6 +128,32 @@ test('旧版 HD 托管记录按派生路径恢复账户索引和明确的默认�
   assert.deepEqual(material.accounts.map(account => account.name), ['工作钱包', '账户 2']);
 });
 
+test('旧版 HD 托管记录的索引高水位允许已删除账户留下空位', () => {
+  const mnemonic = 'test test test test test test test test test test test junk';
+  const accounts = [0, 2].map(index => {
+    const derivationPath = `m/44'/60'/0'/0/${index}`;
+    const wallet = ethers.HDNodeWallet.fromPhrase(mnemonic, undefined, derivationPath);
+    return { index, address: wallet.address, derivationPath };
+  });
+  const material = validateCustodySecret({
+    version: 2,
+    wallet: { id: 'legacy-sparse', name: '工作钱包', type: 'hd', accountCount: 3 },
+    mnemonic,
+    accounts,
+    identities: {}
+  });
+
+  assert.deepEqual(material.accounts.map(account => account.index), [0, 2]);
+  assert.equal(material.wallet.accountCount, 2);
+  assert.throws(() => validateCustodySecret({
+    version: 2,
+    wallet: { id: 'corrupt', name: '工作钱包', type: 'hd', accountCount: 9 },
+    mnemonic,
+    accounts,
+    identities: {}
+  }), /账户数量不一致/);
+});
+
 test('私钥托管记录使用 imported 钱包类型', () => {
   const wallet = ethers.Wallet.createRandom();
   const material = validateCustodySecret({

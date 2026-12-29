@@ -63,7 +63,7 @@ export async function setStorage(items) {
  */
 export async function removeStorage(keys) {
   try {
-    await chrome.storage.local.remove(keys);
+    await withStorageWrite(() => chrome.storage.local.remove(keys));
   } catch (error) {
     logError('storage-remove', error);
     throw createStorageError(`Failed to remove storage: ${error.message}`);
@@ -76,11 +76,24 @@ export async function removeStorage(keys) {
  */
 export async function clearStorage() {
   try {
-    await chrome.storage.local.clear();
+    await withStorageWrite(() => chrome.storage.local.clear());
     console.log('✅ All storage cleared');
   } catch (error) {
     logError('storage-clear', error);
     throw createStorageError(`Failed to clear storage: ${error.message}`);
+  }
+}
+
+/** Replace the complete storage state without interleaving wallet snapshot writes. */
+export async function replaceStorage(items) {
+  try {
+    await withStorageWrite(async () => {
+      await chrome.storage.local.clear();
+      await chrome.storage.local.set(items);
+    });
+  } catch (error) {
+    logError('storage-replace', error);
+    throw createStorageError(`Failed to replace storage: ${error.message}`);
   }
 }
 

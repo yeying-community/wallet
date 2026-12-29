@@ -72,13 +72,21 @@ export async function readCustodySnapshot(endpoint, account) {
     .sort((a, b) => a.index - b.index);
   const identities = readMap(data, IDENTITIES);
   const selectedIdentityId = data[SELECTED_IDENTITY] || '';
+  const indices = new Set(accounts.map(item => item.index));
+  const actualCount = accounts.length;
+  const highWaterCount = accounts.length ? accounts.at(-1).index + 1 : 0;
   if (!wallet?.id || wallet.id !== account.walletId ||
       !accounts.some(item => item.id === account.id && item.address === account.address) ||
-      (wallet.accountCount && Number(wallet.accountCount) !== accounts.length) ||
-      accounts.some(item => !item.id || !item.encryptedPrivateKey) ||
+      (wallet.accountCount != null && ![actualCount, highWaterCount].includes(Number(wallet.accountCount))) ||
+      accounts.some(item => !item.id || !item.encryptedPrivateKey || !Number.isSafeInteger(item.index) ||
+        item.index < 0 || item.index >= 0x80000000) ||
+      indices.size !== accounts.length ||
       (selectedIdentityId && !identities[selectedIdentityId])) {
     throw new Error('本地钱包资料不完整，已暂停云端备份。');
   }
+  // Older WebDAV syncs persisted this field as the highest derivation index
+  // plus one. Gaps can be intentional after account deletion.
+  wallet.accountCount = actualCount;
   const snapshot = { wallet, accounts, identities, selectedIdentityId };
   // Hash encrypted local data, never the password. Commit the fingerprint
   // of exactly what was sent so edits during the upload remain detectable.

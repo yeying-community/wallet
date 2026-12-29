@@ -445,11 +445,18 @@ export function validateCustodySecret(secret) {
     name: String(account?.name || '').trim()
       || (accountIndex(account, position) === 0 ? String(secret.wallet.name || '').trim() : `账户 ${accountIndex(account, position) + 1}`)
   })).sort((a, b) => a.index - b.index);
-  if (new Set(accounts.map(account => account.index)).size !== accounts.length) {
+  if (accounts.some(account => !Number.isSafeInteger(account.index) || account.index < 0 || account.index >= 0x80000000) ||
+      new Set(accounts.map(account => account.index)).size !== accounts.length) {
     throw new Error('托管记录包含重复账户索引');
   }
   // Deleted accounts leave gaps. Only derive indices actually in the backup.
-  if (secret.wallet.accountCount != null && secret.wallet.accountCount !== accounts.length) throw new Error('托管记录账户数量不一致');
+  const highestIndexCount = accounts.at(-1).index + 1;
+  const storedAccountCount = secret.wallet.accountCount == null ? null : Number(secret.wallet.accountCount);
+  if (storedAccountCount != null &&
+      (!Number.isSafeInteger(storedAccountCount) || ![accounts.length, highestIndexCount].includes(storedAccountCount))) {
+    throw new Error('托管记录账户数量不一致');
+  }
+  const wallet = { ...secret.wallet, accountCount: accounts.length };
   if (secret.selectedIdentityId && !Object.hasOwn(secret.identities, secret.selectedIdentityId)) throw new Error('托管记录缺少所选身份');
   // 跨链族去重：EVM 大小写等价、Tron 大小写敏感，按 account.namespace 走 normalizeAddressForFamily。
   if (new Set(accounts.map(account => normalizeAddressForFamily(account.address, account.namespace))).size !== accounts.length) {
@@ -474,7 +481,7 @@ export function validateCustodySecret(secret) {
         throw new Error('托管记录地址格式无效');
       }
     }
-    return { type: WALLET_TYPE.HD, key: secret.mnemonic, wallet: secret.wallet, accounts, address: first.address, identities: secret.identities || {}, selectedIdentityId: secret.selectedIdentityId || '' };
+    return { type: WALLET_TYPE.HD, key: secret.mnemonic, wallet, accounts, address: first.address, identities: secret.identities || {}, selectedIdentityId: secret.selectedIdentityId || '' };
   }
 
   if (secret.wallet.type !== WALLET_TYPE.IMPORTED) {
@@ -492,7 +499,7 @@ export function validateCustodySecret(secret) {
     }
   }
   if (accounts.length !== 1) throw new Error('导入钱包托管记录包含多个账户');
-  return { type: WALLET_TYPE.IMPORTED, key: first.privateKey, wallet: secret.wallet, accounts, address: first.address, identities: secret.identities || {}, selectedIdentityId: secret.selectedIdentityId || '' };
+  return { type: WALLET_TYPE.IMPORTED, key: first.privateKey, wallet, accounts, address: first.address, identities: secret.identities || {}, selectedIdentityId: secret.selectedIdentityId || '' };
 }
 
 function identityHasAccountCredential(record, address, chainKey = 'eip155:1') {
@@ -654,7 +661,7 @@ export async function handleRestoreCustodySecret(options = {}) {
       compareAddresses(item.address, record.address, item.namespace || 'eip155')) : result.account;
     if (!account) throw new Error('托管记录与钱包地址不匹配');
     snapshot.selectedAccount = account.id;
-    const added = new Set();
+    const changedIdentities = new Set();
     let preserved = false;
     if (Array.isArray(material.identities)) throw new Error('托管记录身份材料无效');
     for (const [id, identity] of Object.entries(material.identities)) {
@@ -662,7 +669,7 @@ export async function handleRestoreCustodySecret(options = {}) {
       validateIdentityDocument(identity.document);
       const keys = validateIdentityKeyMaterial(identity, await decryptIdentityKeyMaterial(identity, password));
       const plan = await planIdentityRestore(snapshot, identity, keys, localPassword);
-      if (plan.added) added.add(id);
+      if (plan.added || plan.updated) changedIdentities.add(id);
       preserved ||= plan.preserved;
     }
     const chainKey = account.chainKey || 'eip155:1';
@@ -670,7 +677,7 @@ export async function handleRestoreCustodySecret(options = {}) {
       identityHasAccountCredential(snapshot.identities[id], account.address, chainKey));
     const preferred = linked || material.selectedIdentityId;
     if (preferred) snapshot.selectedIdentity = preferred;
-    pauseImportedBackups(snapshot, new Set([result.wallet.id]), added.size > 0);
+    pauseImportedBackups(snapshot, new Set([result.wallet.id]), changedIdentities.size > 0);
     const key = baseKey(endpoint, result.wallet.id);
     if (record.updatedAt) snapshot.bases[key] = buildCustodyBase(record);
     else delete snapshot.bases[key];
@@ -679,7 +686,7 @@ export async function handleRestoreCustodySecret(options = {}) {
     await rememberUnlockedAccount(account, localPassword, instance);
 
     let identityCredentialsSyncError = '';
-    if (added.has(preferred)) {
+    if (changedIdentities.has(preferred)) {
       try {
         await refreshIdentityCredentialsAfterRestore({ identityId: preferred, password: localPassword });
       } catch (error) {

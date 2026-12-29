@@ -588,3 +588,73 @@ test('并发添加子账户不能重复报告同一索引成功，旧快照无�
   await assert.rejects(commitWalletSnapshot(stale), /资料已变更/);
   assert.deepEqual(contents(), before);
 });
+
+test('旧版索引高水位 accountCount 不会阻止稀疏 HD 钱包导出或继续添加账户', async () => {
+  await clearAllData();
+  const { wallet, mainAccount } = await createHDWallet('Sparse', PASSWORD);
+  const thirdIndex = await deriveSubAccount(wallet, 2, 'Third', PASSWORD);
+  await saveWallet({ ...wallet, accountCount: 3 });
+  await saveAccount(mainAccount);
+  await saveAccount(thirdIndex);
+
+  const { readWalletSnapshot } = await import('../js/background/wallet-snapshot.js');
+  const snapshot = await readWalletSnapshot();
+  assert.equal(snapshot.wallets[wallet.id].accountCount, 2);
+  assert.deepEqual(Object.values(snapshot.accounts).map(account => account.index).sort(), [0, 2]);
+
+  const exported = await handleExportAccountsFile(PASSWORD);
+  assert.equal(exported.success, true, exported.error);
+  assert.equal(exported.accountCount, 2);
+
+  const added = await ops.handleCreateSubAccount(wallet.id, 'Fourth', PASSWORD);
+  assert.equal(added.success, true, added.error);
+  assert.equal(added.account.index, 3);
+  assert.equal((await getWallets())[wallet.id].accountCount, 3);
+});
+
+test('恢复会补齐旧设备身份材料，同时保留本机凭证和本地显示资料', async () => {
+  await seedSnapshot();
+  const identities = chrome.storage.local._data.wallet_identities;
+  const [identityId] = Object.keys(identities);
+  const original = structuredClone(identities[identityId]);
+  const originalKeys = await decryptIdentityKeyMaterial(original, PASSWORD);
+  original.credentials = [{ credential: 'cloud-credential' }];
+  identities[identityId] = original;
+  const { file } = await handleExportAccountsFile(PASSWORD);
+
+  // Simulate an older device that has the identity/profile but is missing its
+  // encrypted controller key material after a delayed or partial restore.
+  identities[identityId] = {
+    document: { id: original.document.id, walletIdentityId: identityId },
+    credentials: [{ credential: 'device-only-credential' }],
+    localLabel: '设备 B 的显示名'
+  };
+  const restored = await handleImportAccountsFile(file, PASSWORD);
+  assert.equal(restored.success, true, restored.error);
+  const recovered = chrome.storage.local._data.wallet_identities[identityId];
+  assert.ok(recovered.encryptedKeyMaterial);
+  assert.equal(recovered.localLabel, '设备 B 的显示名');
+  assert.ok(recovered.document.controllers.length > 0);
+  assert.deepEqual(
+    recovered.credentials.map(item => item.credential).sort(),
+    ['cloud-credential', 'device-only-credential'].sort(),
+  );
+  assert.deepEqual(await decryptIdentityKeyMaterial(recovered, PASSWORD), originalKeys);
+});
+
+test('同一备份重复包含钱包时只恢复一份且账户不重复', async () => {
+  await seedSnapshot();
+  const { file } = await handleExportAccountsFile(PASSWORD);
+  const payload = await decryptObject(file.ciphertext, PASSWORD);
+  payload.wallets.push(structuredClone(payload.wallets[0]));
+  await clearAllData();
+
+  const result = await handleImportAccountsFile({
+    ...file,
+    ciphertext: await encryptObject(payload, PASSWORD)
+  }, PASSWORD);
+  assert.equal(result.success, true, result.error);
+  assert.equal(Object.keys(await getWallets()).length, 1);
+  assert.equal((await getAccountList()).length, 2);
+  assert.deepEqual((await getAccountList()).map(item => item.index).sort(), [0, 1]);
+});
