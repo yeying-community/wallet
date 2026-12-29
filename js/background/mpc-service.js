@@ -233,6 +233,7 @@ class MpcService {
     this._exportInFlight = false;
     this._keygenStarts = new Set();
     this._wireTicks = new Map();
+    this._waitingForSigningParties = new Set();
     this._wireSessionCursors = new Map();
     this._wireSessionAdapters = new Map();
     this._wireSessionPumps = new Map();
@@ -447,6 +448,7 @@ class MpcService {
 
   async onLocked() {
     this._isUnlocked = false;
+    this._waitingForSigningParties.clear();
     this._deviceKeys = null;
     this._wireStateEncryptionPassword = '';
     this._wireStateEncryptionKeyPersisted = false;
@@ -3151,6 +3153,7 @@ class MpcService {
     const session = String(sessionId || '').trim();
     const id = String(requestId || '').trim();
     if (!session || !id) return;
+    this._waitingForSigningParties.delete(id);
     const records = await getMpcWireStateList(session);
     for (const record of records) {
       if (record.protocol === 'sign' && String(record.requestId || '') === id) {
@@ -4137,8 +4140,17 @@ class MpcService {
       });
       ({ approvals: roster } = await this._coordinator.joinSignRequest(request.id, signature));
     }
-    if (!Array.isArray(roster) || roster.length < threshold) return null;
     const ids = members.map(member => member.toLowerCase());
+    if (!Array.isArray(roster) || roster.length < threshold) {
+      // A non-initiator may join before the initiator. Only resume a join
+      // acknowledged for this device, never a new request from a wire message.
+      if (this._deviceKeys && Array.isArray(roster) &&
+          roster.some(member => String(member).toLowerCase() === ids[participantIndex])) {
+        this._waitingForSigningParties.add(request.id);
+      }
+      return null;
+    }
+    this._waitingForSigningParties.delete(request.id);
     const parties = roster.map(member => ids.indexOf(String(member).toLowerCase()));
     if (parties.length !== threshold || parties.includes(-1) || new Set(parties).size !== threshold) {
       throw new Error('INVALID_MPC_SIGNING_PARTIES');
@@ -5053,6 +5065,11 @@ class MpcService {
       if (!envelope.request_id || envelope.session_id !== sessionId) return null;
       const request = await getMpcSignRequest(requestId);
       if (request?.sessionId !== sessionId || request.status !== 'pending') return null;
+      // A first-round message can arrive before we have a local signing
+      // session. Re-check the coordinator's roster before consuming the round.
+      if (this._deviceKeys && this._waitingForSigningParties.has(requestId)) {
+        return this.processPendingWireSignRequests({ sessionId, requestId, syncRemote: false });
+      }
     }
     if (protocol === 'keygen' && session) {
       const hasLocalState = await this._hasWireSessionAdapterForLocalParticipant(session, protocol);
