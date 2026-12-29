@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  needsManualSync, readCustodyBase, readCustodySnapshot, removeCustodyBase, saveCustodyBase
+  needsManualSync, readCustodyBase, readCustodySnapshot, removeCustodyBase, saveCustodyBase, sameRecoveryData
 } from '../js/background/custody-snapshot.js';
+import { encryptObject } from '../js/common/crypto/index.js';
 
 const endpoint = 'https://custody.example';
 const account = { id: 'a', walletId: 'local', address: 'address', index: 0, encryptedPrivateKey: 'fixture-1' };
@@ -93,8 +94,16 @@ test('failed reads and incomplete account or identity maps cannot produce an upl
 test('custody settings distinguish legacy, restored and confirmed backups without writing to the network', async () => {
   const { handleGetCustodySettings, onCustodyUnlocked } = await import('../js/background/operations/custody.js');
   const message = async () => (await handleGetCustodySettings()).settings.lastConflict;
+  data.user_settings = {
+    custodyEnabled: false, custodyEndpoint: endpoint,
+    custodyLastConflict: '此设备缺少云端备份版本。请先导出本机钱包留存，再从云端恢复最新备份。'
+  };
+  assert.match(await message(), /重新开启托管/);
+  data.user_settings.custodyEnabled = true;
+  assert.match(await message(), /立即同步/);
   data.user_settings = { custodyEnabled: true, custodyEndpoint: endpoint };
-  assert.match(await message(), /缺少云端备份版本/);
+  assert.match(await message(), /核对已有备份/);
+  assert.equal((await onCustodyUnlocked('fixture')).synchronized, false);
   await saveCustodyBase(endpoint, 'local', record);
   assert.match(await message(), /立即同步/);
   assert.equal((await onCustodyUnlocked('fixture')).synchronized, false);
@@ -102,4 +111,58 @@ test('custody settings distinguish legacy, restored and confirmed backups withou
   await saveCustodyBase(endpoint, 'local', record, fingerprint);
   assert.equal(await message(), '');
   assert.equal((await onCustodyUnlocked('fixture')).synchronized, false);
+});
+
+test('matching a pre-multichain backup tolerates regenerated IDs but checks every account', async () => {
+  const accounts = [0, 1].map(index => ({
+    index, address: '0x' + String(index + 1).repeat(40), name: 'account ' + index,
+    username: '', derivationPath: "m/44'/60'/0'/0/" + index, privateKey: 'fixture-' + index
+  }));
+  const local = {
+    wallet: { type: 'hd', name: 'HD', id: 'local' }, mnemonic: 'fixture',
+    accounts: accounts.map(item => ({
+      ...item, namespace: 'eip155', chainKey: 'eip155:1', accountId: 'local-' + item.index
+    })),
+    selectedIdentityId: '', identities: {}
+  };
+  const remote = {
+    type: 'hd', key: 'fixture', wallet: { name: 'HD', id: 'original' },
+    accounts, identities: {}, selectedIdentityId: ''
+  };
+  assert.equal(await sameRecoveryData(local, remote), true);
+  for (const change of [
+    { name: 'renamed' }, { privateKey: 'different' }, { username: 'different' },
+    { derivationPath: 'other' }, { namespace: 'tron' }, { chainKey: 'eip155:137' },
+    { address: accounts[0].address }
+  ]) {
+    const changed = structuredClone(remote);
+    Object.assign(changed.accounts[1], change);
+    assert.equal(await sameRecoveryData(local, changed), false);
+  }
+  assert.equal(await sameRecoveryData(local, { ...remote, key: 'different' }), false);
+  assert.equal(await sameRecoveryData(local, { ...remote, accounts: accounts.slice(0, 1) }), false);
+});
+
+test('matching identity counts or public profiles cannot hide different credentials or recovery keys', async () => {
+  const password = 'test-password';
+  const keys = { privateJwk: { d: 'fixture' }, recoveryPrivateJwk: { d: 'fixture-recovery' } };
+  const identity = {
+    document: { walletIdentityId: 'wid' }, credentials: ['first'],
+    encryptedKeyMaterial: await encryptObject(keys, password)
+  };
+  const local = {
+    wallet: { type: 'imported', name: 'PK' },
+    accounts: [{ index: 0, namespace: 'eip155', privateKey: 'test', address: '0x' + '3'.repeat(40),
+      name: 'primary', username: '', derivationPath: '' }],
+    selectedIdentityId: 'wid', identities: { wid: identity }
+  };
+  const remote = { ...structuredClone(local), type: 'imported' };
+  const copy = remote.identities.wid;
+  copy.encryptedKeyMaterial = await encryptObject(keys, password);
+  assert.equal(await sameRecoveryData(local, remote, password), true);
+  copy.credentials = ['second'];
+  assert.equal(await sameRecoveryData(local, remote, password), false);
+  copy.credentials = ['first'];
+  copy.encryptedKeyMaterial = await encryptObject({ ...keys, recoveryPrivateJwk: { d: 'other' } }, password);
+  assert.equal(await sameRecoveryData(local, remote, password), false);
 });

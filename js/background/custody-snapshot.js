@@ -1,4 +1,7 @@
 import { hashHex } from '../common/crypto/index.js';
+import { compareAddresses } from '../common/chain/address-normalize.js';
+import { canonicalize } from '../common/identity/identity-document.js';
+import { decryptIdentityKeyMaterial } from '../storage/identity-storage.js';
 import { IdentityStorageKeys, SettingsStorageKeys, WalletStorageKeys } from '../storage/storage-keys.js';
 import { getStorage, setMapItem, deleteMapItem } from '../storage/storage-base.js';
 
@@ -91,4 +94,35 @@ export function needsManualSync(base, fingerprint) {
     base.keyDigest !== fingerprint.keyDigest ||
     base.accountIds.some(id => !fingerprint.accountIds.includes(id)) ||
     base.identityIds.some(id => !fingerprint.identityIds.includes(id));
+}
+
+// A restore regenerates local IDs, timestamps and sometimes encryption salts.
+// Compare the recovery data itself, including credentials and both identity keys.
+export async function sameRecoveryData(local, remote, password) {
+  if (local.wallet.type !== remote.type || local.wallet.name !== remote.wallet.name ||
+      (remote.type === 'hd' && local.mnemonic !== remote.key) ||
+      local.accounts.length !== remote.accounts.length ||
+      local.selectedIdentityId !== remote.selectedIdentityId ||
+      Object.keys(local.identities).length !== Object.keys(remote.identities).length) return false;
+  for (const [index, source] of remote.accounts.entries()) {
+    const target = local.accounts[index];
+    if (target.index !== source.index || target.namespace !== (source.namespace || 'eip155') ||
+        !compareAddresses(target.address, source.address, target.namespace) ||
+        target.privateKey !== source.privateKey ||
+        target.derivationPath !== (source.derivationPath || '') ||
+        (source.chainKey && target.chainKey !== source.chainKey) ||
+        target.name !== source.name || target.username !== (source.username || '')) return false;
+  }
+  for (const [id, identity] of Object.entries(remote.identities)) {
+    if (!Object.hasOwn(local.identities, id)) return false;
+    const { encryptedKeyMaterial: localCipher, ...localProfile } = local.identities[id];
+    const { encryptedKeyMaterial: remoteCipher, ...remoteProfile } = identity;
+    if (canonicalize(localProfile) !== canonicalize(remoteProfile)) return false;
+    if (localCipher !== remoteCipher) {
+      const localKeys = await decryptIdentityKeyMaterial(local.identities[id], password);
+      const remoteKeys = await decryptIdentityKeyMaterial(identity, password);
+      if (canonicalize(localKeys) !== canonicalize(remoteKeys)) return false;
+    }
+  }
+  return true;
 }

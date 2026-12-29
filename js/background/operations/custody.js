@@ -23,7 +23,8 @@ import { getWalletMnemonic, getAccountPrivateKey, WALLET_TYPE } from '../vault.j
 import { ensureTargetUcanToken } from '../target-ucan-manager.js';
 import { refreshIdentityCredentialsAfterRestore } from '../identity-presentation.js';
 import {
-  readCustodyBase, readCustodySelection, readCustodySnapshot, saveCustodyBase, removeCustodyBase, needsManualSync
+  readCustodyBase, readCustodySelection, readCustodySnapshot, saveCustodyBase, removeCustodyBase,
+  needsManualSync, sameRecoveryData
 } from '../custody-snapshot.js';
 import { CustodyClient } from '../custody-client.js';
 import { handleImportHDWallet, handleSwitchAccount, deriveSubAccountByNamespace, handleImportPrivateKeyWalletByNamespace } from './wallet.js';
@@ -38,6 +39,11 @@ const VERSION_REQUIRED = '此设备缺少云端备份版本。请先导出本机
 const UPGRADE_REQUIRED = '托管服务尚不支持版本校验。请等待服务升级后再同步或删除。';
 const MANUAL_SYNC = '密码或备份范围已变更。请确认本机资料完整后，点击“立即同步”更新备份。';
 const CONFIRM_RESTORED = '本机已恢复备份。请核对账户和身份，点击“立即同步”后才会自动备份。';
+const CHECK_EXISTING = '本机尚未关联云端备份。请点击“立即同步”，用钱包密码核对已有备份。';
+const RETRY_ENABLE = '本机尚未关联云端备份。请重新开启托管，钱包会先核对已有备份。';
+const AMBIGUOUS_BACKUP = '无法确定对应的云端备份。请先导出本机钱包留存，再到“账户管理 → 导入钱包 → 云端恢复”核对备份。';
+const BACKUP_DIFFERS = '本机与云端的钱包、账户或身份资料有差异。请先导出本机钱包留存，再到“账户管理 → 导入钱包 → 云端恢复”核对备份。';
+const CHECK_FAILED = '无法用当前密码核对已有备份。请先导出本机钱包留存，再到“账户管理 → 导入钱包 → 云端恢复”使用备份时的密码。';
 
 export function resolveCustodyWalletName(wallet, accounts = []) {
   const storedName = String(wallet?.name || '').trim();
@@ -51,7 +57,9 @@ export function resolveCustodyWalletName(wallet, accounts = []) {
 
 async function custodyFailure(error, automatic = false) {
   const message = error?.message === 'CUSTODY_RECORD_CONFLICT' ? CONFLICT : error?.message;
-  const persistent = [CONFLICT, VERSION_REQUIRED, UPGRADE_REQUIRED, MANUAL_SYNC].includes(message);
+  const persistent = [
+    CONFLICT, VERSION_REQUIRED, UPGRADE_REQUIRED, MANUAL_SYNC, AMBIGUOUS_BACKUP, BACKUP_DIFFERS, CHECK_FAILED
+  ].includes(message);
   if (persistent || automatic) {
     await updateUserSettings({
       custodyLastConflict: persistent ? message : '自动备份失败，请检查托管设置并重试。'
@@ -86,11 +94,15 @@ async function getCustodySettingsRaw() {
 
 async function getCustodySettingsForDisplay() {
   const settings = await getCustodySettingsRaw();
-  if (!settings.enabled || settings.lastConflict) return settings;
+  // Older releases persisted a restore-only hint after a failed attempt.
+  const needsVersionCheck = (settings.enabled && !settings.lastConflict) || settings.lastConflict === VERSION_REQUIRED;
+  if (!needsVersionCheck) return settings;
   try {
     const { account, boundAddress } = await getCustodySigningAccount();
     const base = await readCustodyBase(normalizeEndpoint(settings.endpoint), account.walletId);
-    if (!base?.updatedAt || !base.walletId || (base.address && base.address !== boundAddress)) {
+    if (!base) {
+      settings.lastConflict = settings.enabled ? CHECK_EXISTING : RETRY_ENABLE;
+    } else if (!base.updatedAt || !base.walletId || (base.address && base.address !== boundAddress)) {
       settings.lastConflict = VERSION_REQUIRED;
     } else if (!base.digest) {
       settings.lastConflict = CONFIRM_RESTORED;
@@ -126,7 +138,7 @@ async function ensureCustodyToken(options = {}) {
   });
 }
 
-async function buildCustodyPayload(password, account, snapshot) {
+async function buildCustodySecret(password, snapshot) {
   const { wallet, accounts, identities, selectedIdentityId, base } = snapshot;
   const walletId = base?.walletId || wallet.id;
   const walletName = resolveCustodyWalletName(wallet, accounts);
@@ -170,21 +182,67 @@ async function buildCustodyPayload(password, account, snapshot) {
   validateCustodySecret(secret);
   await validateCustodyIdentityMaterials(identities, password);
 
+  return secret;
+}
+
+async function buildCustodyPayload(password, account, secret) {
   return {
-    walletId,
+    walletId: secret.wallet.id,
     accountId: account.id,
     address: account.address || '',
     ciphertext: await encryptObject(secret, password),
     metadata: {
       version: 2,
-      walletName,
-      walletType: wallet.type || '',
-      accountCount: keyItems.length,
+      walletName: secret.wallet.name,
+      walletType: secret.wallet.type,
+      accountCount: secret.accounts.length,
       identityCount: Object.keys(secret.identities).length,
       hasWalletIdentity: Object.keys(secret.identities).length > 0,
       exportedAt: secret.exportedAt
     }
   };
+}
+
+function findExistingBackup(status, account, boundAddress) {
+  // A partial list cannot establish that creating a new backup is safe.
+  if (!Array.isArray(status.records) || status.recordCount !== status.records.length ||
+      status.records.some(record => typeof record?.walletId !== 'string' || !record.walletId.trim() ||
+        typeof record.address !== 'string' || !record.address.trim())) {
+    throw new Error(AMBIGUOUS_BACKUP);
+  }
+  const matches = status.records.filter(record =>
+    record.walletId === account.walletId || record.address.trim().toLowerCase() === boundAddress
+  );
+  if (!matches.length) return null;
+  const [candidate] = matches;
+  if (matches.length > 1 || typeof candidate.updatedAt !== 'string' || !candidate.updatedAt.trim() ||
+      !compareAddresses(candidate.address, boundAddress)) throw new Error(AMBIGUOUS_BACKUP);
+  return candidate;
+}
+
+async function verifyExistingBackup(client, candidate, boundAddress, secret, password) {
+  const record = await client.getSecret(candidate.walletId).catch(error => {
+    if (error.status === 404) throw new Error(CONFLICT);
+    throw error;
+  });
+  if (record?.walletId !== candidate.walletId || record.updatedAt !== candidate.updatedAt ||
+      !compareAddresses(record.address, boundAddress)) throw new Error(CONFLICT);
+  let matches;
+  try {
+    const data = await decryptObject(record.ciphertext, password);
+    const remote = validateCustodySecret(data);
+    if (remote.wallet.id !== record.walletId ||
+        (remote.wallet.accountCount != null && remote.wallet.accountCount !== remote.accounts.length)) {
+      throw new Error('Invalid backup');
+    }
+    await validateCustodyIdentityMaterials(remote.identities, password);
+    matches = await sameRecoveryData(secret, remote, password);
+  } catch {
+    throw new Error(CHECK_FAILED);
+  }
+  if (!matches) throw new Error(BACKUP_DIFFERS);
+  // Only the verified version and public identifiers leave this function.
+  return { walletId: record.walletId, address: record.address, updatedAt: record.updatedAt };
 }
 
 async function versionedClient(settings, signer, options) {
@@ -220,15 +278,23 @@ async function uploadCustodySnapshot(settings, options, automatic = false) {
   }
 
   const { client, status } = await versionedClient(settings, signer, options);
-  if (!status.passkeyBound) throw new Error('打开托管服务前，请先绑定通行密钥');
-  if (!base) {
-    // Older devices may have generated a different local ID for this address.
-    // A list read must never grant permission to replace an existing record.
-    if (!Array.isArray(status.records) || status.records.some(record =>
-      record.walletId === account.walletId || String(record.address || '').toLowerCase() === boundAddress
-    )) throw new Error(VERSION_REQUIRED);
+  if (status.passkeyBound !== true) throw new Error('打开托管服务前，请先绑定通行密钥');
+  // Automatic sync requires an established base. Only a manual operation
+  // can compare an existing backup, and a status check alone is insufficient.
+  const candidate = base ? null : findExistingBackup(status, account, boundAddress);
+  const secret = await buildCustodySecret(options.password, snapshot);
+  if (candidate) {
+    const record = await verifyExistingBackup(client, candidate, boundAddress, secret, options.password);
+    const current = await readCustodySnapshot(endpoint, account);
+    if (current.base || current.fingerprint.digest !== fingerprint.digest) throw new Error(CONFLICT);
+    await saveCustodyBase(endpoint, account.walletId, record, fingerprint);
+    await updateUserSettings({
+      custodyEnabled: true, custodyEndpoint: endpoint, custodyLastBackupAt: record.updatedAt,
+      custodyLastStatus: status, custodyLastConflict: null
+    });
+    return { record, status, linkedExisting: true };
   }
-  const payload = await buildCustodyPayload(options.password, account, snapshot);
+  const payload = await buildCustodyPayload(options.password, account, secret);
   const result = await client.upsertSecret({
     ...payload,
     ...(base ? { expectedUpdatedAt: base.updatedAt } : {})
