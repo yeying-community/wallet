@@ -4,27 +4,28 @@
  */
 
 import { createStorageError, logError } from '../common/errors/index.js';
+import { WalletStorageKeys, IdentityStorageKeys } from './storage-keys.js';
 
-const mapMutationQueues = new Map();
+// Serialize read/modify/write operations with multi-map snapshot commits.
+let pendingWrite = Promise.resolve();
+
+export function withStorageWrite(operation) {
+  const current = pendingWrite.then(operation);
+  pendingWrite = current.catch(() => {});
+  return current;
+}
 
 export async function mutateMap(key, mutation) {
-  const previous = mapMutationQueues.get(key) || Promise.resolve();
-  const current = previous.catch(() => {}).then(async () => {
+  return withStorageWrite(async () => {
     const result = await getStorage(key);
-    const map = result[key] && typeof result[key] === 'object' && !Array.isArray(result[key])
-      ? result[key]
-      : {};
-    mutation(map);
-    await setStorage({ [key]: map });
-  });
-  mapMutationQueues.set(key, current);
-  try {
-    await current;
-  } finally {
-    if (mapMutationQueues.get(key) === current) {
-      mapMutationQueues.delete(key);
+    const map = result[key] === undefined ? {} : result[key];
+    if (!map || typeof map !== 'object' || Array.isArray(map)) {
+      throw createStorageError('Invalid storage map: ' + key);
     }
-  }
+    const next = { ...map };
+    mutation(next);
+    await setStorage({ [key]: next });
+  });
 }
 
 /**
@@ -62,7 +63,7 @@ export async function setStorage(items) {
  */
 export async function removeStorage(keys) {
   try {
-    await chrome.storage.local.remove(keys);
+    await withStorageWrite(() => chrome.storage.local.remove(keys));
   } catch (error) {
     logError('storage-remove', error);
     throw createStorageError(`Failed to remove storage: ${error.message}`);
@@ -75,11 +76,32 @@ export async function removeStorage(keys) {
  */
 export async function clearStorage() {
   try {
-    await chrome.storage.local.clear();
+    await withStorageWrite(() => chrome.storage.local.clear());
     console.log('✅ All storage cleared');
   } catch (error) {
     logError('storage-clear', error);
     throw createStorageError(`Failed to clear storage: ${error.message}`);
+  }
+}
+
+/** Replace the complete storage state without interleaving wallet snapshot writes. */
+export async function replaceStorage(items) {
+  try {
+    if (!items || typeof items !== 'object' || Array.isArray(items) || !Object.keys(items).length) {
+      throw new Error('Invalid backup data');
+    }
+    await withStorageWrite(async () => {
+      const storage = chrome.storage.local;
+      const keys = storage.getKeys ? await storage.getKeys() : Object.keys(await storage.get(null));
+      const obsolete = keys.filter(key => !Object.hasOwn(items, key));
+      // Quota errors must leave the original data available. Never clear
+      // storage before writing, even if that would free up more space.
+      await storage.set(items);
+      if (obsolete.length) await storage.remove(obsolete);
+    });
+  } catch (error) {
+    logError('storage-replace', error);
+    throw createStorageError(`Failed to replace storage: ${error.message}`);
   }
 }
 
@@ -120,7 +142,13 @@ export async function getValue(key, defaultValue = null) {
  */
 export async function setValue(key, value) {
   try {
-    await setStorage({ [key]: value });
+    // Only selections race with a wallet snapshot. Pending approvals must
+    // start persisting immediately, before the service worker can suspend.
+    if (key === WalletStorageKeys.SELECTED_ACCOUNT_ID || key === IdentityStorageKeys.SELECTED_IDENTITY) {
+      await withStorageWrite(() => setStorage({ [key]: value }));
+    } else {
+      await setStorage({ [key]: value });
+    }
   } catch (error) {
     logError('storage-set-value', error);
     throw createStorageError(`Failed to set value for key "${key}"`);
@@ -150,7 +178,7 @@ export async function getMap(key) {
  */
 export async function setMap(key, map) {
   try {
-    await setStorage({ [key]: map });
+    await withStorageWrite(() => setStorage({ [key]: map }));
   } catch (error) {
     logError('storage-set-map', error);
     throw createStorageError(`Failed to set map for key "${key}"`);

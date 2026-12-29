@@ -3,6 +3,7 @@
  */
 
 import { encryptObject, decryptObject } from '../common/crypto/index.js';
+import { withStorageWrite } from '../storage/storage-base.js';
 import { normalizeAddressForFamily, addressDidMethod } from '../common/chain/address-normalize.js';
 import { generateId } from '../common/utils/index.js';
 import { getTimestamp } from '../common/utils/time-utils.js';
@@ -4664,13 +4665,14 @@ class MpcService {
     return { stopped: true };
   }
 
-  async preparePasswordChange(oldPassword, newPassword) {
+  async preparePasswordChange(oldPassword, newPassword, snapshot) {
     await this.init();
     const deviceId = this._deviceId || (await getMpcDeviceId());
-    const deviceKeys = await getMpcDeviceKeys();
+    const deviceKeys = snapshot ? snapshot[MpcStorageKeys.MPC_DEVICE_KEYS] ?? {} : await getMpcDeviceKeys();
     const deviceRecord = deviceId ? deviceKeys[deviceId] : null;
-    const wireKeyRecord = await getMpcWireStateEncryptionKey();
-    const wireStates = await getMpcWireStateList();
+    if (Object.keys(deviceKeys).length && !deviceRecord) throw new Error('MPC_DEVICE_KEYS_NOT_FOUND');
+    const wireKeyRecord = snapshot ? snapshot[MpcStorageKeys.MPC_WIRE_STATE_ENCRYPTION_KEY] : await getMpcWireStateEncryptionKey();
+    const wireStates = snapshot ? Object.values(snapshot[MpcStorageKeys.MPC_WIRE_STATES] ?? {}) : await getMpcWireStateList();
     let wireKey = '';
 
     if (wireKeyRecord) {
@@ -4739,7 +4741,7 @@ class MpcService {
   async reencryptDeviceKeys(oldPassword, newPassword) {
     const prepared = await this.preparePasswordChange(oldPassword, newPassword);
     if (!prepared.updated) return { updated: false };
-    await setStorage(prepared.storageItems);
+    await withStorageWrite(() => setStorage(prepared.storageItems));
     this.completePasswordChange(prepared);
     return { updated: true };
   }

@@ -296,12 +296,14 @@ export class WelcomeController {
     const operation = (async () => {
       if (!this.recoveryWalletId) throw new Error('请选择要恢复的钱包身份');
       const passwordInput = document.getElementById('custodyRecoveryPassword');
+      const localInput = document.getElementById('custodyLocalPassword');
       const password = String(passwordInput?.value || '');
       if (password.length < 8) throw new Error('请输入托管钱包密码');
       const { walletRecoveryAuthorization } = await chrome.storage.local.get('walletRecoveryAuthorization');
       let result;
       try {
         result = await this.wallet.restoreCustodySecret(this.recoveryWalletId, password, {
+          localPassword: localInput?.value || password,
           endpoint: walletRecoveryAuthorization?.endpoint,
           recoveryToken: walletRecoveryAuthorization?.token
         });
@@ -315,10 +317,13 @@ export class WelcomeController {
       }
       if (!result?.success && result?.error) throw new Error(result.error);
       if (passwordInput) passwordInput.value = '';
+      if (localInput) localInput.value = '';
       await this.clearCustodyRecoveryState();
       showPage('walletPage');
       await this.onRecoverySuccess?.(result);
-      if (result.identityCredentialsSyncError) {
+      if (result.preserved) {
+        showWarning('已有身份资料与备份不同，已保留本机资料。');
+      } else if (result.identityCredentialsSyncError) {
         showWarning('钱包已恢复，身份资料暂未同步；请联网后重新打开身份页面');
       } else {
         showSuccess('钱包恢复成功');

@@ -25,6 +25,7 @@ const { saveIdentity } = await import('../js/storage/identity-storage.js');
 const { setValue } = await import('../js/storage/storage-base.js');
 const { saveAccount, clearAllData, setSelectedAccountId } = await import('../js/storage/index.js');
 const { IdentityStorageKeys } = await import('../js/storage/storage-keys.js');
+const { saveCustodyBase } = await import('../js/background/custody-snapshot.js');
 
 function base64url(obj) {
   return Buffer.from(JSON.stringify(obj)).toString('base64')
@@ -70,6 +71,29 @@ test('getCustodySigningAccount falls back to the selected account when no identi
   const { account, boundAddress } = await getCustodySigningAccount();
   assert.equal(account.id, 'acc_sel');
   assert.equal(boundAddress, addr.toLowerCase());
+});
+
+test('getCustodySigningAccount keeps the existing custody address after selecting a new sub-account', async () => {
+  const originalAddr = '0x9999999999999999999999999999999999999999';
+  const newAddr = '0x8888888888888888888888888888888888888888';
+  const endpoint = 'https://custody.example';
+  await saveAccount({ id: 'acc_primary', address: originalAddr, namespace: 'eip155', walletId: 'w1' });
+  await saveAccount({ id: 'acc_sub', address: newAddr, namespace: 'eip155', walletId: 'w1' });
+  await setSelectedAccountId('acc_sub');
+  await saveCustodyBase(endpoint, 'w1', {
+    walletId: 'cloud-w1',
+    updatedAt: '2026-12-29T00:00:00.000Z',
+    address: originalAddr.toLowerCase()
+  }, {
+    digest: 'snapshot-digest',
+    keyDigest: 'key-digest',
+    accountIds: ['acc_primary'],
+    identityIds: []
+  });
+
+  const { account, boundAddress } = await getCustodySigningAccount(endpoint);
+  assert.equal(account.id, 'acc_primary');
+  assert.equal(boundAddress, originalAddr.toLowerCase());
 });
 
 test('missing identity data or a missing bound account cannot redirect custody to the selected account', async () => {

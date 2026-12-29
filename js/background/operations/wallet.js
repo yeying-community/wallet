@@ -4,10 +4,14 @@
  *       账户增删改查、导出私钥/助记词、修改密码、重置钱包
  */
 import { EventType } from '../../protocol/dapp-protocol.js';
+import { assertCurrent, readWalletSnapshot, commitWalletSnapshot, pauseImportedBackups } from '../wallet-snapshot.js';
+import { storedAccount } from '../../storage/account-storage.js';
+import { canonicalize, validateIdentityDocument } from '../../common/identity/identity-document.js';
 import { state } from '../state.js';
 import { ed25519KeypairFromSecp256k1Hex } from '../../chain/adapters/solana/ed25519-keypair.js';
 import {
   createHDWallet,
+  generateAccountId,
   importHDWallet,
   importPrivateKeyWallet,
   deriveSubAccount,
@@ -32,25 +36,17 @@ import {
   getWalletMnemonic,
   changeWalletPassword
 } from '../vault.js';
-import { encryptObject, decryptObject, decryptString, encryptString } from '../../common/crypto/index.js';
+import { encryptObject, decryptObject, encryptString } from '../../common/crypto/index.js';
 import {
   getAccount,
   setSelectedAccountId,
   getSelectedAccountId,
   getAccountList,
   getSelectedAccount,
-  saveWallet,
-  saveAccount,
   getWallet,
   getWallets,
-  getAccounts,
-  getWalletAccounts,
   toPublicAccount,
   updateAccount,
-  deleteAccount,
-  deleteWallet,
-  clearSelectedAccount,
-  setStorage,
   WalletStorageKeys,
   clearAllData,
   getMpcWallet,
@@ -69,7 +65,7 @@ import { encryptZhixingKeystore } from '../../chain/adapters/zhixing/keystore.js
 import { getCachedPassword, cachePassword, refreshPasswordCache, clearPasswordCache } from '../password-cache.js';
 import { resetLockTimer, lockWallet } from '../keyring.js';
 import { normalizeChainId } from '../../common/chain/index.js';
-import { normalizeAddressForFamily, compareAddresses } from '../../common/chain/address-normalize.js';
+import { compareAddresses } from '../../common/chain/address-normalize.js';
 import { setCurrentChainKey, chainIdToChainKey } from '../../chain/current-chain.js';
 import { broadcastEvent } from '../connection.js';
 import { TIMEOUTS, NETWORKS, DEFAULT_NETWORK } from '../../config/index.js';
@@ -77,9 +73,7 @@ import { notifyUnlocked } from '../unlock-flow.js';
 import { updateKeepAlive } from '../offscreen.js';
 import { getTimestamp } from '../../common/utils/time-utils.js';
 import { mpcService } from '../mpc-service.js';
-import { decryptIdentityKeyMaterial, getIdentities, saveIdentity } from '../../storage/identity-storage.js';
-import { IdentityStorageKeys } from '../../storage/storage-keys.js';
-import { getValue, setValue } from '../../storage/storage-base.js';
+import { decryptIdentityKeyMaterial } from '../../storage/identity-storage.js';
 
 function identityIsLinkedToWalletAccounts(credentials, accounts) {
   for (const item of Array.isArray(credentials) ? credentials : []) {
@@ -98,7 +92,6 @@ function identityIsLinkedToWalletAccounts(credentials, accounts) {
   }
   return false;
 }
-import { validateIdentityDocument } from '../../common/identity/identity-document.js';
 import { normalizeIdentityNodeEndpoint } from '../../config/identity-config.js';
 
 const MIN_PASSWORD_LENGTH = 8;
@@ -122,7 +115,7 @@ const MPC_SESSION_WALLET_STATUS = {
   error: 'failed',
 };
 
-function validateIdentityKeyMaterial(identity, keyMaterial) {
+export function validateIdentityKeyMaterial(identity, keyMaterial) {
   const identityId = identity?.document?.walletIdentityId || 'unknown';
   const privateJwk = keyMaterial?.privateJwk;
   const recoveryPrivateJwk = keyMaterial?.recoveryPrivateJwk;
@@ -300,12 +293,12 @@ async function reconcileMpcWalletSigningReadiness(mpcWallets = []) {
   return reconciled;
 }
 
-async function rememberUnlockedAccount(account, password) {
+export async function rememberUnlockedAccount(account, password, prepared = null) {
   if (!account?.id || !password) {
     return;
   }
 
-  const walletInstance = await createWalletInstance(account, password);
+  const walletInstance = prepared || await createWalletInstance(account, password);
   if (!state.keyring) {
     state.keyring = new Map();
   }
@@ -432,6 +425,18 @@ export async function HandleGetWalletList() {
   }
 }
 
+async function persistNewWallet(wallet, account, password) {
+  const snapshot = await readWalletSnapshot();
+  await assertLocalPassword(snapshot, password);
+  if (snapshot.wallets[wallet.id] || snapshot.accounts[account.id]) throw new Error('钱包标识冲突');
+  snapshot.wallets[wallet.id] = wallet;
+  snapshot.accounts[account.id] = storedAccount(account);
+  snapshot.selectedAccount = account.id;
+  const instance = await createWalletInstance(account, password);
+  await commitWalletSnapshot(snapshot);
+  await rememberUnlockedAccount(account, password, instance);
+}
+
 /**
  * 创建 HD 钱包
  * @param {string} accountName - 账户名称
@@ -446,12 +451,7 @@ export async function handleCreateHDWallet(accountName, password) {
     const { wallet, mainAccount, mnemonic } = await createHDWallet(accountName, password);
 
     // 保存到存储
-    await saveWallet(wallet);
-    await saveAccount(mainAccount);
-
-    // 设置为当前账户
-    await setSelectedAccountId(mainAccount.id);
-    await rememberUnlockedAccount(mainAccount, password);
+    await persistNewWallet(wallet, mainAccount, password);
 
     console.log('✅ HD wallet created and saved:', wallet.id);
 
@@ -486,10 +486,7 @@ export async function handleImportHDWallet(accountName, mnemonic, password) {
     const { wallet, mainAccount } = await importHDWallet(accountName, mnemonic, password);
 
     // 保存到存储
-    await saveWallet(wallet);
-    await saveAccount(mainAccount);
-    await setSelectedAccountId(mainAccount.id);
-    await rememberUnlockedAccount(mainAccount, password);
+    await persistNewWallet(wallet, mainAccount, password);
 
     console.log('✅ HD wallet imported and saved:', wallet.id);
 
@@ -523,10 +520,7 @@ export async function handleImportPrivateKeyWallet(accountName, privateKey, pass
     const { wallet, mainAccount } = await importPrivateKeyWallet(accountName, privateKey, password);
 
     // 保存到存储
-    await saveWallet(wallet);
-    await saveAccount(mainAccount);
-    await setSelectedAccountId(mainAccount.id);
-    await rememberUnlockedAccount(mainAccount, password);
+    await persistNewWallet(wallet, mainAccount, password);
 
     console.log('✅ Private key wallet imported and saved:', wallet.id);
 
@@ -567,7 +561,8 @@ export async function handleCreateSubAccount(walletId, accountName, password) {
     console.log('🔄 Creating sub account for wallet:', walletId);
 
     // 获取钱包信息
-    const wallet = await getWallet(walletId);
+    const snapshot = await readWalletSnapshot();
+    const wallet = snapshot.wallets[walletId];
     if (!wallet) {
       return { success: false, error: '钱包不存在' };
     }
@@ -578,7 +573,7 @@ export async function handleCreateSubAccount(walletId, accountName, password) {
 
     // 计算新账户索引：取现有最大 index + 1，避免删除中间子账户后用 length 复用
     // 已存在的 index（相同 derivationPath/地址/account-id 会覆盖旧账户）。
-    const walletAccounts = await getWalletAccounts(walletId);
+    const walletAccounts = Object.values(snapshot.accounts).filter(a => a.walletId === walletId);
     const maxIndex = walletAccounts.reduce(
       (max, account) => Math.max(max, Number.isFinite(account.index) ? account.index : 0),
       -1
@@ -594,11 +589,10 @@ export async function handleCreateSubAccount(walletId, accountName, password) {
     );
 
     // 保存账户
-    await saveAccount(subAccount);
-
-    // 更新钱包的账户数量
-    wallet.accountCount = (wallet.accountCount || 0) + 1;
-    await saveWallet(wallet);
+    if (snapshot.accounts[subAccount.id]) throw new Error('账户序号已被占用，请重试。');
+    snapshot.accounts[subAccount.id] = storedAccount(subAccount);
+    wallet.accountCount = walletAccounts.length + 1;
+    await commitWalletSnapshot(snapshot);
 
     console.log('✅ Sub account created and saved:', subAccount.name);
 
@@ -636,10 +630,7 @@ export async function handleCreateSubAccount(walletId, accountName, password) {
 export async function handleCreateTronHDWallet(accountName, password, options = {}) {
   try {
     const { wallet, mainAccount, mnemonic } = await createTronHDWallet(accountName, password, options);
-    await saveWallet(wallet);
-    await saveAccount(mainAccount);
-    await setSelectedAccountId(mainAccount.id);
-    await rememberUnlockedAccount(mainAccount, password);
+    await persistNewWallet(wallet, mainAccount, password);
     console.log('✅ Tron HD wallet created and saved:', wallet.id);
     return { success: true, wallet, account: mainAccount, mnemonic };
   } catch (error) {
@@ -659,10 +650,7 @@ export async function handleCreateTronHDWallet(accountName, password, options = 
 export async function handleImportTronHDWallet(accountName, mnemonic, password, options = {}) {
   try {
     const { wallet, mainAccount } = await importTronHDWallet(accountName, mnemonic, password, options);
-    await saveWallet(wallet);
-    await saveAccount(mainAccount);
-    await setSelectedAccountId(mainAccount.id);
-    await rememberUnlockedAccount(mainAccount, password);
+    await persistNewWallet(wallet, mainAccount, password);
     console.log('✅ Tron HD wallet imported and saved:', wallet.id);
     return { success: true, wallet, account: mainAccount };
   } catch (error) {
@@ -682,10 +670,7 @@ export async function handleImportTronHDWallet(accountName, mnemonic, password, 
 export async function handleImportTronPrivateKeyWallet(accountName, privateKey, password, options = {}) {
   try {
     const { wallet, mainAccount } = await importTronPrivateKeyWallet(accountName, privateKey, password, options);
-    await saveWallet(wallet);
-    await saveAccount(mainAccount);
-    await setSelectedAccountId(mainAccount.id);
-    await rememberUnlockedAccount(mainAccount, password);
+    await persistNewWallet(wallet, mainAccount, password);
     console.log('✅ Tron private key wallet imported and saved:', wallet.id);
     return { success: true, wallet, account: mainAccount };
   } catch (error) {
@@ -710,13 +695,14 @@ function referenceOfWallet(walletAccounts, namespace) {
 
 export async function handleCreateTronSubAccount(walletId, password) {
   try {
-    const wallet = await getWallet(walletId);
+    const snapshot = await readWalletSnapshot();
+    const wallet = snapshot.wallets[walletId];
     if (!wallet || wallet.type !== WALLET_TYPE.HD) {
       return { success: false, error: 'Tron HD wallet not found' };
     }
 
     // 计算新索引：与 EVM 路径一致，避免 index 复用
-    const walletAccounts = await getWalletAccounts(walletId);
+    const walletAccounts = Object.values(snapshot.accounts).filter(a => a.walletId === walletId);
     const maxIndex = walletAccounts.reduce(
       (max, account) => Math.max(max, Number.isFinite(account.index) ? account.index : 0),
       -1
@@ -725,10 +711,10 @@ export async function handleCreateTronSubAccount(walletId, password) {
 
     const tronReference = referenceOfWallet(walletAccounts, 'tron');
     const subAccount = await deriveTronSubAccount(wallet, newIndex, undefined, password, tronReference ? { tronReference } : {});
-    await saveAccount(subAccount);
-
-    wallet.accountCount = (wallet.accountCount || 0) + 1;
-    await saveWallet(wallet);
+    if (snapshot.accounts[subAccount.id]) throw new Error('账户序号已被占用，请重试。');
+    snapshot.accounts[subAccount.id] = storedAccount(subAccount);
+    wallet.accountCount = walletAccounts.length + 1;
+    await commitWalletSnapshot(snapshot);
 
     if (password) {
       cachePassword(password, TIMEOUTS.PASSWORD);
@@ -750,10 +736,7 @@ export async function handleCreateTronSubAccount(walletId, password) {
 export async function handleCreateSolanaHDWallet(accountName, password, options = {}) {
   try {
     const { wallet, mainAccount, mnemonic } = await createSolanaHDWallet(accountName, password, options);
-    await saveWallet(wallet);
-    await saveAccount(mainAccount);
-    await setSelectedAccountId(mainAccount.id);
-    await rememberUnlockedAccount(mainAccount, password);
+    await persistNewWallet(wallet, mainAccount, password);
     console.log('✅ Solana HD wallet created and saved:', wallet.id);
     return { success: true, wallet, account: mainAccount, mnemonic };
   } catch (error) {
@@ -765,10 +748,7 @@ export async function handleCreateSolanaHDWallet(accountName, password, options 
 export async function handleImportSolanaHDWallet(accountName, mnemonic, password, options = {}) {
   try {
     const { wallet, mainAccount } = await importSolanaHDWallet(accountName, mnemonic, password, options);
-    await saveWallet(wallet);
-    await saveAccount(mainAccount);
-    await setSelectedAccountId(mainAccount.id);
-    await rememberUnlockedAccount(mainAccount, password);
+    await persistNewWallet(wallet, mainAccount, password);
     console.log('✅ Solana HD wallet imported and saved:', wallet.id);
     return { success: true, wallet, account: mainAccount };
   } catch (error) {
@@ -780,10 +760,7 @@ export async function handleImportSolanaHDWallet(accountName, mnemonic, password
 export async function handleImportSolanaPrivateKeyWallet(accountName, privateKey, password, options = {}) {
   try {
     const { wallet, mainAccount } = await importSolanaPrivateKeyWallet(accountName, privateKey, password, options);
-    await saveWallet(wallet);
-    await saveAccount(mainAccount);
-    await setSelectedAccountId(mainAccount.id);
-    await rememberUnlockedAccount(mainAccount, password);
+    await persistNewWallet(wallet, mainAccount, password);
     console.log('✅ Solana private key wallet imported and saved:', wallet.id);
     return { success: true, wallet, account: mainAccount };
   } catch (error) {
@@ -794,11 +771,12 @@ export async function handleImportSolanaPrivateKeyWallet(accountName, privateKey
 
 export async function handleCreateSolanaSubAccount(walletId, password, options = {}) {
   try {
-    const wallet = await getWallet(walletId);
+    const snapshot = await readWalletSnapshot();
+    const wallet = snapshot.wallets[walletId];
     if (!wallet || wallet.type !== WALLET_TYPE.HD) {
       return { success: false, error: 'Solana HD wallet not found' };
     }
-    const walletAccounts = await getWalletAccounts(walletId);
+    const walletAccounts = Object.values(snapshot.accounts).filter(a => a.walletId === walletId);
     const maxIndex = walletAccounts.reduce(
       (max, account) => Math.max(max, Number.isFinite(account.index) ? account.index : 0),
       -1
@@ -806,9 +784,10 @@ export async function handleCreateSolanaSubAccount(walletId, password, options =
     const newIndex = maxIndex + 1;
     const solanaReference = options?.solanaReference || referenceOfWallet(walletAccounts, 'solana');
     const subAccount = await deriveSolanaSubAccount(wallet, newIndex, undefined, password, solanaReference ? { ...options, solanaReference } : (options || {}));
-    await saveAccount(subAccount);
-    wallet.accountCount = (wallet.accountCount || 0) + 1;
-    await saveWallet(wallet);
+    if (snapshot.accounts[subAccount.id]) throw new Error('账户序号已被占用，请重试。');
+    snapshot.accounts[subAccount.id] = storedAccount(subAccount);
+    wallet.accountCount = walletAccounts.length + 1;
+    await commitWalletSnapshot(snapshot);
     if (password) {
       cachePassword(password, TIMEOUTS.PASSWORD);
     } else {
@@ -837,10 +816,7 @@ export async function handleCreateSolanaSubAccount(walletId, password, options =
 export async function handleCreateZhixingWallet(accountName, password, options = {}) {
   try {
     const { wallet, mainAccount, mnemonic } = await createZhixingWallet(accountName, password, options);
-    await saveWallet(wallet);
-    await saveAccount(mainAccount);
-    await setSelectedAccountId(mainAccount.id);
-    await rememberUnlockedAccount(mainAccount, password);
+    await persistNewWallet(wallet, mainAccount, password);
     console.log('✅ Zhixing wallet created and saved:', wallet.id, mainAccount.address);
     return { success: true, wallet, account: mainAccount, mnemonic };
   } catch (error) {
@@ -859,10 +835,7 @@ export async function handleImportZhixingWallet(accountName, source, password, o
     if ((existing || []).some((a) => a?.namespace === 'zhixing' && String(a.address).toLowerCase() === mainAccount.address)) {
       return { success: false, error: '这个知行图账户已经在钱包里了' };
     }
-    await saveWallet(wallet);
-    await saveAccount(mainAccount);
-    await setSelectedAccountId(mainAccount.id);
-    await rememberUnlockedAccount(mainAccount, password);
+    await persistNewWallet(wallet, mainAccount, password);
     console.log('✅ Zhixing wallet imported and saved:', wallet.id, mainAccount.address);
     return { success: true, wallet, account: mainAccount };
   } catch (error) {
@@ -876,10 +849,7 @@ export async function handleImportZhixingWallet(accountName, source, password, o
 export async function handleCreateBitcoinHDWallet(accountName, password, options = {}) {
   try {
     const { wallet, mainAccount, mnemonic } = await createBitcoinHDWallet(accountName, password, options);
-    await saveWallet(wallet);
-    await saveAccount(mainAccount);
-    await setSelectedAccountId(mainAccount.id);
-    await rememberUnlockedAccount(mainAccount, password);
+    await persistNewWallet(wallet, mainAccount, password);
     console.log('✅ Bitcoin HD wallet created and saved:', wallet.id);
     return { success: true, wallet, account: mainAccount, mnemonic };
   } catch (error) {
@@ -891,10 +861,7 @@ export async function handleCreateBitcoinHDWallet(accountName, password, options
 export async function handleImportBitcoinHDWallet(accountName, mnemonic, password, options = {}) {
   try {
     const { wallet, mainAccount } = await importBitcoinHDWallet(accountName, mnemonic, password, options);
-    await saveWallet(wallet);
-    await saveAccount(mainAccount);
-    await setSelectedAccountId(mainAccount.id);
-    await rememberUnlockedAccount(mainAccount, password);
+    await persistNewWallet(wallet, mainAccount, password);
     console.log('✅ Bitcoin HD wallet imported and saved:', wallet.id);
     return { success: true, wallet, account: mainAccount };
   } catch (error) {
@@ -906,10 +873,7 @@ export async function handleImportBitcoinHDWallet(accountName, mnemonic, passwor
 export async function handleImportBitcoinPrivateKeyWallet(accountName, privateKey, password, options = {}) {
   try {
     const { wallet, mainAccount } = await importBitcoinPrivateKeyWallet(accountName, privateKey, password, options);
-    await saveWallet(wallet);
-    await saveAccount(mainAccount);
-    await setSelectedAccountId(mainAccount.id);
-    await rememberUnlockedAccount(mainAccount, password);
+    await persistNewWallet(wallet, mainAccount, password);
     console.log('✅ Bitcoin private key wallet imported and saved:', wallet.id);
     return { success: true, wallet, account: mainAccount };
   } catch (error) {
@@ -920,11 +884,12 @@ export async function handleImportBitcoinPrivateKeyWallet(accountName, privateKe
 
 export async function handleCreateBitcoinSubAccount(walletId, password, options = {}) {
   try {
-    const wallet = await getWallet(walletId);
+    const snapshot = await readWalletSnapshot();
+    const wallet = snapshot.wallets[walletId];
     if (!wallet || wallet.type !== WALLET_TYPE.HD) {
       return { success: false, error: 'Bitcoin HD wallet not found' };
     }
-    const walletAccounts = await getWalletAccounts(walletId);
+    const walletAccounts = Object.values(snapshot.accounts).filter(a => a.walletId === walletId);
     const maxIndex = walletAccounts.reduce(
       (max, account) => Math.max(max, Number.isFinite(account.index) ? account.index : 0),
       -1
@@ -932,9 +897,10 @@ export async function handleCreateBitcoinSubAccount(walletId, password, options 
     const newIndex = maxIndex + 1;
     const bip122Reference = options?.bip122Reference || referenceOfWallet(walletAccounts, 'bip122');
     const subAccount = await deriveBitcoinSubAccount(wallet, newIndex, undefined, password, bip122Reference ? { ...options, bip122Reference } : (options || {}));
-    await saveAccount(subAccount);
-    wallet.accountCount = (wallet.accountCount || 0) + 1;
-    await saveWallet(wallet);
+    if (snapshot.accounts[subAccount.id]) throw new Error('账户序号已被占用，请重试。');
+    snapshot.accounts[subAccount.id] = storedAccount(subAccount);
+    wallet.accountCount = walletAccounts.length + 1;
+    await commitWalletSnapshot(snapshot);
     if (password) {
       cachePassword(password, TIMEOUTS.PASSWORD);
     } else {
@@ -1302,17 +1268,16 @@ export async function handleExportAccountsFile(password, identityEndpoint = '', 
   }
   const onlyWalletId = String(options?.walletId || '').trim();
   try {
-    const wallets = await getWallets();
-    const identities = await getIdentities();
-    const selectedIdentityId = await getValue(IdentityStorageKeys.SELECTED_IDENTITY, null);
-    const selectedAccount = await getSelectedAccount();
+    const snapshot = await readWalletSnapshot();
+    const { wallets, identities, selectedIdentity: selectedIdentityId = null } = snapshot;
+    const selectedAccount = snapshot.accounts[snapshot.selectedAccount];
     const exportedWallets = [];
     const exportedIdentities = [];
     let selectedWalletAccounts = [];
     for (const wallet of Object.values(wallets || {})) {
       if (wallet.type !== WALLET_TYPE.HD && wallet.type !== WALLET_TYPE.IMPORTED) continue;
       if (onlyWalletId && wallet.id !== onlyWalletId) continue;
-      const accounts = (await getWalletAccounts(wallet.id)).sort((a, b) => (a.index || 0) - (b.index || 0));
+      const accounts = Object.values(snapshot.accounts).filter(a => a.walletId === wallet.id).sort((a, b) => (a.index || 0) - (b.index || 0));
       if (accounts.length === 0) continue;
       if (onlyWalletId) selectedWalletAccounts = accounts;
       const entry = {
@@ -1324,6 +1289,7 @@ export async function handleExportAccountsFile(password, identityEndpoint = '', 
           namespace: account.namespace || 'eip155',
           chainKey: account.chainKey || '',
           coinType: Number.isInteger(account.coinType) ? account.coinType : undefined,
+          derivationPath: account.derivationPath || '',
           zhixingAccount: Number.isInteger(account.zhixingAccount) ? account.zhixingAccount : undefined,
           address: account.address || '',
           username: account.username || '',
@@ -1396,13 +1362,19 @@ export async function handleExportAccountsFile(password, identityEndpoint = '', 
     };
     const normalizedIdentityEndpoint = normalizeIdentityNodeEndpoint(identityEndpoint);
     if (normalizedIdentityEndpoint) payload.identityEndpoint = normalizedIdentityEndpoint;
+    const ciphertext = await encryptObject(payload, password);
+    const check = await decryptObject(ciphertext, password);
+    if (canonicalize(check) !== canonicalize(JSON.parse(JSON.stringify(payload)))) {
+      throw new Error('备份文件完整性校验失败');
+    }
+    await assertCurrent(snapshot);
     return {
       success: true,
       file: {
         format: payload.format,
         version: payload.version,
         cipher: 'AES-GCM',
-        ciphertext: await encryptObject(payload, password)
+        ciphertext
       },
       walletCount: exportedWallets.length,
       accountCount: exportedWallets.reduce((sum, wallet) => sum + wallet.accounts.length, 0),
@@ -1414,40 +1386,202 @@ export async function handleExportAccountsFile(password, identityEndpoint = '', 
   }
 }
 
-/**
- * 钱包里已有本地钱包时,确认 password 就是当前钱包密码:能解开任意一个已有钱包的助记词或私钥即可。
- * 钱包为空时返回 true(首次导入由这次的密码决定钱包密码)。
- */
-async function isCurrentWalletPassword(password) {
-  const wallets = Object.values(await getWallets() || {});
-  const local = wallets.filter(w => w?.type === WALLET_TYPE.HD || w?.type === WALLET_TYPE.IMPORTED);
-  if (local.length === 0) return true;
-  for (const wallet of local) {
-    try {
-      if (wallet.type === WALLET_TYPE.HD && wallet.encryptedMnemonic) {
-        await decryptString(wallet.encryptedMnemonic, password);
-        return true;
-      }
-      const [account] = await getWalletAccounts(wallet.id);
-      if (account?.encryptedPrivateKey) {
-        await decryptString(account.encryptedPrivateKey, password);
-        return true;
-      }
-    } catch {
-      return false; // 已有密文解不开:不是当前钱包密码
+export async function assertLocalPassword(snapshot, password) {
+  try {
+    const [account] = Object.values(snapshot.accounts);
+    if (account) await getAccountPrivateKey(account, password);
+    else {
+      const [identity] = Object.values(snapshot.identities).filter(item => item?.encryptedKeyMaterial);
+      if (identity) await decryptIdentityKeyMaterial(identity, password);
     }
+  } catch {
+    throw new Error('本机钱包密码不正确');
   }
-  return false;
 }
 
-// 导入去重用的键:规整失败时(返回空串)退回「链 + 原地址」,不能让所有认不出的地址共用一个空键,
-// 否则第一个之后的账户都会被当成重复而静默跳过。
-function importDedupeKey(address, namespace) {
-  return normalizeAddressForFamily(address, namespace) || `${namespace || 'eip155'}:${String(address || '')}`;
+// Prepare every account on the caller's private copy. No storage writes,
+// selection changes or keyring updates until all records have been checked.
+export async function planWalletRestore(snapshot, source, password) {
+  const hd = source?.type === WALLET_TYPE.HD;
+  const rows = source?.accounts;
+  if (!Array.isArray(rows) || !rows.length ||
+      (hd ? !source.mnemonic : source?.type !== WALLET_TYPE.IMPORTED ||
+        rows.length !== 1 || !Array.isArray(source.privateKeys) || source.privateKeys.length !== 1)) {
+    throw new Error('钱包备份内容不完整');
+  }
+  const seen = new Set();
+  for (const row of rows) {
+    if (!Number.isSafeInteger(row?.index) || row.index < 0 || row.index >= 0x80000000 ||
+        seen.has(row.index) || (!hd && row.index !== 0)) throw new Error('账户索引无效或重复');
+    seen.add(row.index);
+  }
+  const sorted = [...rows].sort((a, b) => a.index - b.index);
+  const first = sorted[0];
+  const name = first.name || '导入账户';
+  const preview = hd
+    ? await importHDWalletByNamespace(name, source.mnemonic, password, first)
+    : await importPrivateKeyWalletByNamespace(name, source.privateKeys[0], password, first);
+  if (!preview) throw new Error('不支持备份中的账户类型');
+  const find = account => Object.values(snapshot.accounts).find(item =>
+    (item.namespace || 'eip155') === (account.namespace || 'eip155') &&
+    compareAddresses(item.address, account.address, account.namespace || 'eip155'));
+  const firstAccount = first.index === 0 ? preview.mainAccount
+    : await deriveSubAccountByNamespace(preview.wallet, first.index, first, password);
+  if (!firstAccount) throw new Error('无法恢复账户');
+  const match = find(firstAccount);
+  let matchingWallet = match ? snapshot.wallets[match.walletId] : null;
+  if (!match && hd) {
+    const phrase = normalizeMnemonicForComparison(source.mnemonic);
+    const scopes = rows.map(row => ({
+      namespace: row.namespace || 'eip155',
+      chainKey: row.chainKey || '',
+      derivationPath: row.derivationPath || ''
+    }));
+    const candidates = [];
+    for (const candidate of Object.values(snapshot.wallets)) {
+      if (candidate?.type !== WALLET_TYPE.HD) continue;
+      const localAccounts = Object.values(snapshot.accounts).filter(item => item.walletId === candidate.id);
+      const sharesAccountScope = localAccounts.some(local => scopes.some(scope =>
+        (local.namespace || 'eip155') === scope.namespace &&
+        (!scope.chainKey || local.chainKey === scope.chainKey) &&
+        (!scope.derivationPath || !local.derivationPath ||
+          normalizeDerivationPathFamily(local.derivationPath) === normalizeDerivationPathFamily(scope.derivationPath))));
+      if (!sharesAccountScope) continue;
+      try {
+        if (normalizeMnemonicForComparison(await getWalletMnemonic(candidate, password)) === phrase) {
+          candidates.push(candidate);
+        }
+      } catch {
+        // A wallet whose seed cannot be verified with the current password is
+        // never a merge candidate. Its records remain untouched.
+      }
+    }
+    if (candidates.length > 1) throw new Error('本机存在多个相同助记词钱包，已停止自动合并');
+    matchingWallet = candidates[0] || null;
+  }
+  const wallet = matchingWallet || preview.wallet;
+  if (matchingWallet) {
+    if (wallet.type !== source.type || (hd && normalizeMnemonicForComparison(await getWalletMnemonic(wallet, password)) !==
+        normalizeMnemonicForComparison(source.mnemonic))) throw new Error('已有账户的钱包来源不一致');
+  } else {
+    if (snapshot.wallets[wallet.id]) throw new Error('钱包标识冲突');
+    wallet.name = source.name || wallet.name;
+    snapshot.wallets[wallet.id] = wallet;
+  }
+  const local = Object.values(snapshot.accounts).filter(item => item.walletId === wallet.id);
+  const restored = [];
+  let imported = 0;
+  for (const meta of sorted) {
+    const derived = meta.index === 0 ? preview.mainAccount
+      : await deriveSubAccountByNamespace(wallet, meta.index, meta, password);
+    if (!derived) throw new Error('无法恢复账户');
+    const account = storedAccount(derived);
+    if (meta.index === 0 && matchingWallet) {
+      // The preview was imported under a temporary wallet ID. A local HD
+      // wallet may have retained only its children after deleting index 0.
+      account.walletId = wallet.id;
+      account.id = generateAccountId(wallet.id, 0);
+    }
+    if ((!meta.address && !source.legacy) ||
+        (meta.address && !compareAddresses(meta.address, account.address, account.namespace)) ||
+        (meta.chainKey && meta.chainKey !== account.chainKey) ||
+        (meta.derivationPath && meta.derivationPath !== account.derivationPath) ||
+        (meta.privateKey && await getAccountPrivateKey(account, password) !== meta.privateKey)) {
+      throw new Error('备份账户地址、链或派生路径校验失败');
+    }
+    const current = local.find(item => item.index === meta.index);
+    if (current) {
+      if (find(account)?.id !== current.id || (current.chainKey && current.chainKey !== account.chainKey) ||
+          await getAccountPrivateKey(current, password) !== await getAccountPrivateKey(account, password)) {
+        throw new Error('本机已有相同索引的不同账户，已停止恢复');
+      }
+      restored.push(current);
+      continue;
+    }
+    if (find(account) || snapshot.accounts[account.id] ||
+        restored.some(item => item.namespace === account.namespace && compareAddresses(item.address, account.address, account.namespace))) {
+      throw new Error('账户地址或标识冲突，已停止恢复');
+    }
+    account.name = meta.name || account.name;
+    account.username = meta.username || '';
+    account.usernameUpdatedAt = meta.usernameUpdatedAt || 0;
+    if (meta.nameUpdatedAt) account.nameUpdatedAt = meta.nameUpdatedAt;
+    snapshot.accounts[account.id] = account;
+    restored.push(account);
+    imported++;
+  }
+  wallet.accountCount = local.length + imported;
+  return { success: true, wallet, account: restored[0], restored, reused: Boolean(matchingWallet), imported, skipped: rows.length - imported };
+}
+
+export async function planIdentityRestore(snapshot, identity, keys, password) {
+  const id = identity.document.walletIdentityId;
+  const { encryptedKeyMaterial, privateJwk, recoveryPrivateJwk, ...profile } = identity;
+  if (Object.hasOwn(snapshot.identities, id)) {
+    const existing = snapshot.identities[id];
+    if (existing.encryptedKeyMaterial) {
+      const localKeys = validateIdentityKeyMaterial(existing, await decryptIdentityKeyMaterial(existing, password));
+      if (canonicalize(localKeys) !== canonicalize(keys)) throw new Error('本机与备份的身份密钥不一致，已停止恢复');
+    } else if (
+      (existing.publicJwk?.x && existing.publicJwk.x !== keys.privateJwk.x) ||
+      (existing.recoveryPublicJwk?.x && existing.recoveryPublicJwk.x !== keys.recoveryPrivateJwk.x) ||
+      (existing.document?.controllers || []).some(item => item?.status === 'active' &&
+        item?.purposes?.includes('manage') && item.publicKey !== keys.privateJwk.x) ||
+      (existing.document?.recovery?.publicKey && existing.document.recovery.publicKey !== keys.recoveryPrivateJwk.x)
+    ) {
+      throw new Error('本机与备份的身份密钥不一致，已停止恢复');
+    }
+    const localCipher = existing.encryptedKeyMaterial;
+    const localProfile = { ...existing };
+    delete localProfile.encryptedKeyMaterial;
+    delete localProfile.privateJwk;
+    delete localProfile.recoveryPrivateJwk;
+    const record = { ...profile, ...localProfile };
+    const remoteCredentials = Array.isArray(profile.credentials) ? profile.credentials : [];
+    const localCredentials = Array.isArray(localProfile.credentials) ? localProfile.credentials : [];
+    const credentialKey = item => {
+      const token = item?.credential || item?.jwt || (typeof item === 'string' ? item : '');
+      return typeof token === 'string' && token ? 'token:' + token : 'record:' + canonicalize(item);
+    };
+    const remoteByKey = new Map(remoteCredentials.map(item => [credentialKey(item), item]));
+    const preservedCredentials = localCredentials.some(item => {
+      const key = credentialKey(item);
+      return !remoteByKey.has(key) || canonicalize(remoteByKey.get(key)) !== canonicalize(item);
+    });
+    // Keep local order and metadata. Only append records missing from this
+    // device, so a repeated import does not invalidate the custody digest.
+    for (const item of localCredentials) remoteByKey.delete(credentialKey(item));
+    if (remoteByKey.size) record.credentials = [...localCredentials, ...remoteByKey.values()];
+    try {
+      validateIdentityDocument(record.document);
+    } catch {
+      record.document = profile.document;
+    }
+    record.encryptedKeyMaterial = localCipher || await encryptObject(keys, password);
+    validateIdentityKeyMaterial(record, keys);
+    const comparableLocal = { ...localProfile };
+    const comparableRemote = { ...profile };
+    delete comparableLocal.credentials;
+    delete comparableRemote.credentials;
+    const preserved = preservedCredentials || Object.keys(comparableLocal).some(key =>
+      Object.hasOwn(comparableRemote, key) && canonicalize(comparableLocal[key]) !== canonicalize(comparableRemote[key]));
+    const comparableRecord = { ...record };
+    delete comparableRecord.encryptedKeyMaterial;
+    const updated = !localCipher || canonicalize(comparableRecord) !== canonicalize(localProfile);
+    snapshot.identities[id] = record;
+    return { record, preserved, added: false, updated };
+  }
+  const record = { ...profile, encryptedKeyMaterial: await encryptObject(keys, password) };
+  snapshot.identities[id] = record;
+  return { record, preserved: false, added: true };
 }
 
 function normalizeMnemonicForComparison(mnemonic) {
   return String(mnemonic || '').trim().split(/\s+/).filter(Boolean).join(' ').toLowerCase();
+}
+
+function normalizeDerivationPathFamily(path) {
+  return String(path || '').trim().replace(/\/\d+'?$/, '/*');
 }
 
 export async function handleImportAccountsFile(file, localPassword, options = {}) {
@@ -1463,9 +1597,8 @@ export async function handleImportAccountsFile(file, localPassword, options = {}
     return { success: false, error: '备份文件密码至少需要8位字符' };
   }
   try {
-    if (!(await isCurrentWalletPassword(localPassword))) {
-      return { success: false, error: '本机钱包密码不正确' };
-    }
+    const snapshot = await readWalletSnapshot();
+    await assertLocalPassword(snapshot, localPassword);
     let payload;
     try {
       payload = await decryptObject(file.ciphertext, backupPassword);
@@ -1475,22 +1608,23 @@ export async function handleImportAccountsFile(file, localPassword, options = {}
     if (payload?.format !== 'yeying-wallet-accounts' || ![1, 2].includes(payload?.version) || !Array.isArray(payload.wallets)) {
       return { success: false, error: '账户备份内容无效' };
     }
-    const existingAccounts = Object.values(await getAccounts())
-      .filter(account => account?.address);
-    const existingAddresses = new Set(
-      existingAccounts
-        .map(account => importDedupeKey(account.address, account.namespace))
-    );
+    if (payload.identities != null && !Array.isArray(payload.identities)) throw new Error('身份备份格式无效');
     let imported = 0;
     let skipped = 0;
-    let firstImportedAccountId = '';
+    const changed = new Set();
+    const restored = [];
+    let preserved = false;
+    let identitiesChanged = false;
+    let importedIdentities = 0;
+    const identityIds = new Set();
     const identitiesToImport = [];
     const identityFailures = [];
     const legacyIdentityPassword = String(options?.identityPassword || '');
     const skipInvalidIdentities = Boolean(options?.skipInvalidIdentities);
     for (const identity of Array.isArray(payload.identities) ? payload.identities : []) {
-      if (!identity?.document?.walletIdentityId) continue;
-      const identityId = identity.document.walletIdentityId;
+      const identityId = identity?.document?.walletIdentityId;
+      if (!identityId || identityIds.has(identityId)) throw new Error('身份标识缺失或重复');
+      identityIds.add(identityId);
       try {
         if (!identity.encryptedKeyMaterial) {
           throw new Error(`钱包身份 ${identityId} 缺少加密密钥材料`);
@@ -1510,133 +1644,28 @@ export async function handleImportAccountsFile(file, localPassword, options = {}
           }
           throw decrypted.error || new Error(`钱包身份 ${identityId} 无法解密`);
         }
-        const { privateJwk, recoveryPrivateJwk } = decrypted.keyMaterial;
-        const {
-          encryptedKeyMaterial: _encryptedKeyMaterial,
-          privateJwk: _privateJwk,
-          recoveryPrivateJwk: _recoveryPrivateJwk,
-          ...publicRecord
-        } = identity;
-        identitiesToImport.push({
-          ...publicRecord,
-          encryptedKeyMaterial: await encryptObject({ privateJwk, recoveryPrivateJwk }, localPassword)
-        });
+        const plan = await planIdentityRestore(snapshot, identity, decrypted.keyMaterial, localPassword);
+        preserved ||= plan.preserved;
+        identitiesChanged ||= plan.added || plan.updated;
+        if (plan.added) importedIdentities++;
+        identitiesToImport.push(plan.record);
       } catch (error) {
+        if (!skipInvalidIdentities) throw error;
         identityFailures.push({ identityId, error: error?.message || '身份材料无效' });
       }
     }
+    if (payload.selectedIdentityId && !identityIds.has(payload.selectedIdentityId)) throw new Error('备份缺少所选身份');
     for (const source of payload.wallets) {
-      const sourceAccounts = Array.isArray(source.accounts) ? source.accounts : [];
-      if (source.type === WALLET_TYPE.HD && source.mnemonic) {
-        const firstMeta = sourceAccounts.find(account => account.index === 0) || sourceAccounts[0] || {};
-        // 按主账户的链恢复:波场 / 索拉纳 / 比特币 HD 钱包不能被当成以太坊 HD 钱包重建
-        const preview = await importHDWalletByNamespace(firstMeta.name || '导入账户', source.mnemonic, localPassword, firstMeta);
-        if (!preview) { skipped += sourceAccounts.length || 1; continue; }
-        const mainAccountKey = importDedupeKey(preview.mainAccount.address, preview.mainAccount.namespace);
-        let matchingExistingWallet = null;
-        if (existingAddresses.has(mainAccountKey)) {
-          for (const account of existingAccounts) {
-            if (importDedupeKey(account.address, account.namespace) !== mainAccountKey || account.index !== 0) continue;
-            const wallet = await getWallet(account.walletId);
-            if (!wallet || wallet.type !== WALLET_TYPE.HD) continue;
-            try {
-              const localMnemonic = await getWalletMnemonic(wallet, localPassword);
-              if (normalizeMnemonicForComparison(localMnemonic) === normalizeMnemonicForComparison(source.mnemonic)) {
-                matchingExistingWallet = wallet;
-                break;
-              }
-            } catch {
-              // An address match alone is insufficient to merge accounts into a wallet
-              // whose local mnemonic cannot be verified with the current password.
-            }
-          }
-        }
-
-        if (existingAddresses.has(mainAccountKey) && !matchingExistingWallet) {
-          skipped += sourceAccounts.length || 1;
-          continue;
-        }
-
-        const targetWallet = matchingExistingWallet || preview.wallet;
-        const mergingExistingWallet = Boolean(matchingExistingWallet);
-        if (!mergingExistingWallet) {
-          targetWallet.name = source.name || targetWallet.name;
-          await saveWallet(targetWallet);
-          Object.assign(preview.mainAccount, {
-            name: firstMeta.name || preview.mainAccount.name,
-            username: firstMeta.username || '',
-            usernameUpdatedAt: firstMeta.usernameUpdatedAt || 0
-          });
-          await saveAccount(preview.mainAccount);
-          existingAccounts.push(preview.mainAccount);
-          if (!firstImportedAccountId) firstImportedAccountId = preview.mainAccount.id;
-          existingAddresses.add(mainAccountKey);
-          imported += 1;
-        } else {
-          // Reuse the matching local HD wallet so missing derived accounts join
-          // its existing walletId instead of creating a second wallet record.
-          skipped += 1;
-          if (!targetWallet.name && source.name) targetWallet.name = source.name;
-        }
-
-        const walletAccountsByIndex = new Map(
-          existingAccounts
-            .filter(account => account.walletId === targetWallet.id && Number.isInteger(account.index))
-            .map(account => [account.index, account])
-        );
-        for (const meta of sourceAccounts.filter(account => Number.isInteger(account.index) && account.index > 0).sort((a, b) => a.index - b.index)) {
-          const account = await deriveSubAccountByNamespace(targetWallet, meta.index, meta, localPassword);
-          if (!account) { skipped += 1; continue; }
-          const accountAtIndex = walletAccountsByIndex.get(meta.index);
-          if (accountAtIndex) {
-            // Keep an existing account at this HD index intact. A matching address
-            // is a duplicate, while a mismatch needs manual resolution.
-            skipped += 1;
-            continue;
-          }
-          if (existingAddresses.has(importDedupeKey(account.address, account.namespace))) { skipped += 1; continue; }
-          account.username = meta.username || '';
-          account.usernameUpdatedAt = meta.usernameUpdatedAt || 0;
-          await saveAccount(account);
-          existingAccounts.push(account);
-          walletAccountsByIndex.set(account.index, account);
-          existingAddresses.add(importDedupeKey(account.address, account.namespace));
-          imported += 1;
-          if (!firstImportedAccountId) firstImportedAccountId = account.id;
-          targetWallet.accountCount = Math.max(targetWallet.accountCount || 1, meta.index + 1);
-        }
-        const highestAccountIndex = Array.from(walletAccountsByIndex.keys())
-          .reduce((highest, index) => Math.max(highest, index), 0);
-        targetWallet.accountCount = Math.max(targetWallet.accountCount || 1, highestAccountIndex + 1);
-        await saveWallet(targetWallet);
-      } else if (source.type === WALLET_TYPE.IMPORTED && Array.isArray(source.privateKeys)) {
-        for (let index = 0; index < source.privateKeys.length; index += 1) {
-          const meta = sourceAccounts[index] || {};
-          const preview = await importPrivateKeyWalletByNamespace(meta.name || '导入账户', source.privateKeys[index], localPassword, meta);
-          if (!preview) { skipped += 1; continue; }
-          if (existingAddresses.has(importDedupeKey(preview.mainAccount.address, preview.mainAccount.namespace))) { skipped += 1; continue; }
-          preview.wallet.name = source.name || preview.wallet.name;
-          preview.mainAccount.username = meta.username || '';
-          preview.mainAccount.usernameUpdatedAt = meta.usernameUpdatedAt || 0;
-          await saveWallet(preview.wallet);
-          await saveAccount(preview.mainAccount);
-          if (!firstImportedAccountId) firstImportedAccountId = preview.mainAccount.id;
-          existingAddresses.add(importDedupeKey(preview.mainAccount.address, preview.mainAccount.namespace));
-          imported += 1;
-        }
-      }
+      const plan = await planWalletRestore(snapshot, { ...source, legacy: payload.version === 1 }, localPassword);
+      if (plan.imported) changed.add(plan.wallet.id);
+      restored.push(...plan.restored);
+      imported += plan.imported;
+      skipped += plan.skipped;
     }
-    if (imported === 0 && skipped === 0) return { success: false, error: '备份文件中没有可导入的账户' };
-    for (const identity of identitiesToImport) {
-      await saveIdentity(identity.document.walletIdentityId, identity);
-    }
-    let selectedImportedAccount = null;
-    if (payload.selectedAddress) {
-      const importedAccounts = await getAccountList();
-      selectedImportedAccount = importedAccounts.find(item =>
-        compareAddresses(item?.address, payload.selectedAddress, item?.namespace || 'eip155')) || null;
-      if (selectedImportedAccount?.id) await setSelectedAccountId(selectedImportedAccount.id);
-    }
+    if (!restored.length) throw new Error('备份文件中没有可导入的账户');
+    const selectedImportedAccount = restored.find(item =>
+      compareAddresses(item.address, payload.selectedAddress, item.namespace || 'eip155')) || restored[0];
+    snapshot.selectedAccount = selectedImportedAccount.id;
     const selectedNamespace = selectedImportedAccount?.namespace || 'eip155';
     const selectedRawAddress = String(selectedImportedAccount?.address || payload.selectedAddress || '');
     const selectedChainKey = selectedImportedAccount?.chainKey || `eip155:${selectedImportedAccount?.chainId || 1}`;
@@ -1660,18 +1689,22 @@ export async function handleImportAccountsFile(file, localPassword, options = {}
       || (payload.selectedIdentityId && identitiesToImport.some(item => item?.document?.walletIdentityId === payload.selectedIdentityId)
         ? payload.selectedIdentityId
         : '');
-    if (preferredIdentityId) {
-      await setValue(IdentityStorageKeys.SELECTED_IDENTITY, preferredIdentityId);
+    if (preferredIdentityId && !snapshot.selectedIdentity) {
+      snapshot.selectedIdentity = preferredIdentityId;
+      identitiesChanged = true;
     }
+    pauseImportedBackups(snapshot, changed, identitiesChanged);
+    await commitWalletSnapshot(snapshot);
     const result = {
       success: true,
       imported,
       skipped,
-      importedIdentities: identitiesToImport.length,
+      importedIdentities,
       skippedIdentities: identityFailures.length,
       warnings: identityFailures.length > 0 ? [identityWarning(identityFailures.length)] : []
     };
-    const importedIdentityEndpoint = normalizeIdentityNodeEndpoint(payload.identityEndpoint);
+    if (preserved) result.warnings.push('已有身份资料与备份不同，已保留本机资料。');
+    const importedIdentityEndpoint = !preserved && normalizeIdentityNodeEndpoint(payload.identityEndpoint);
     if (importedIdentityEndpoint) result.identityEndpoint = importedIdentityEndpoint;
     return result;
   } catch (error) {
@@ -1685,7 +1718,7 @@ export async function handleImportAccountsFile(file, localPassword, options = {}
  * @param {string} password
  * @returns {Promise<Object>} { success }
  */
-export async function handleDeleteAccount(accountId, password) {
+export async function handleDeleteAccount(accountId, password, confirmedWalletId = null) {
   if (!accountId) {
     return { success: false, error: 'accountId is required' };
   }
@@ -1695,45 +1728,23 @@ export async function handleDeleteAccount(accountId, password) {
   }
 
   try {
-    const account = await getAccount(accountId);
-    if (!account) {
-      return { success: false, error: 'account not found' };
-    }
-
+    const snapshot = await readWalletSnapshot();
+    const account = snapshot.accounts[accountId];
+    if (!account) return { success: false, error: 'account not found' };
     await getAccountPrivateKey(account, password);
-
-    await deleteAccount(accountId);
-
-    if (state.keyring?.has(accountId)) {
-      state.keyring.delete(accountId);
-      if (state.keyring.size === 0) {
-        state.keyring = null;
-      }
+    delete snapshot.accounts[accountId];
+    const remaining = Object.values(snapshot.accounts);
+    const count = remaining.filter(item => item.walletId === account.walletId).length;
+    if (count) snapshot.wallets[account.walletId].accountCount = count;
+    else {
+      if (confirmedWalletId !== account.walletId) throw new Error('这是最后一个账户，请确认删除整个钱包。');
+      delete snapshot.wallets[account.walletId];
     }
-
-    const selectedAccountId = await getSelectedAccountId();
-    if (selectedAccountId === accountId) {
-      const accounts = await getAccountList();
-      if (accounts.length > 0) {
-        await setSelectedAccountId(accounts[0].id);
-      } else {
-        await clearSelectedAccount();
-      }
-    }
-
-    if (account.walletId) {
-      const wallet = await getWallet(account.walletId);
-      if (wallet) {
-        const walletAccounts = await getWalletAccounts(account.walletId);
-        if (walletAccounts.length === 0) {
-          await deleteWallet(account.walletId);
-        } else {
-          wallet.accountCount = walletAccounts.length;
-          await saveWallet(wallet);
-        }
-      }
-    }
-
+    if (snapshot.selectedAccount === accountId) snapshot.selectedAccount = remaining[0]?.id || null;
+    await commitWalletSnapshot(snapshot);
+    state.keyring?.delete(accountId);
+    state.ed25519Keyring?.delete(accountId);
+    if (!state.keyring?.size) state.keyring = null;
     return { success: true };
   } catch (error) {
     return { success: false, error: error.message || 'Failed to delete account' };
@@ -1965,18 +1976,16 @@ export async function changePassword(oldPassword, newPassword) {
     throw new Error('新密码不能与旧密码相同');
   }
 
-  const walletsMap = await getWallets();
-  const wallets = Object.values(walletsMap || {});
+  await mpcService.init();
+  const snapshot = await readWalletSnapshot();
+  const wallets = Object.values(snapshot.wallets);
   if (wallets.length === 0) {
     throw new Error('钱包不存在');
   }
 
   // 1) 先在内存中重加密所有钱包与账户。任一步失败立即抛出，此时尚未写入任何存储，
   //    状态保持旧密码不变（天然回滚）。
-  const nextWalletsMap = { ...walletsMap };
-  const nextAccountsMap = { ...(await getAccounts()) };
-  const identitiesMap = await getIdentities();
-  const nextIdentitiesMap = { ...identitiesMap };
+  const { wallets: nextWalletsMap, accounts: nextAccountsMap, identities: identitiesMap } = snapshot;
   let updatedWallets = 0;
   let updatedAccounts = 0;
 
@@ -1991,7 +2000,7 @@ export async function changePassword(oldPassword, newPassword) {
     if (!keyMaterial?.privateJwk || !keyMaterial?.recoveryPrivateJwk) {
       throw new Error(`钱包身份 ${identityId} 的密钥材料不完整`);
     }
-    nextIdentitiesMap[identityId] = {
+    identitiesMap[identityId] = {
       ...identity,
       encryptedKeyMaterial: await encryptObject({
         privateJwk: keyMaterial.privateJwk,
@@ -2002,7 +2011,7 @@ export async function changePassword(oldPassword, newPassword) {
 
   for (const wallet of wallets) {
     if (!wallet?.id) continue;
-    const accounts = await getWalletAccounts(wallet.id);
+    const accounts = Object.values(snapshot.accounts).filter(a => a.walletId === wallet.id);
     if (!accounts || accounts.length === 0) {
       throw new Error('没有账户需要更新');
     }
@@ -2026,16 +2035,17 @@ export async function changePassword(oldPassword, newPassword) {
 
   // 2) 先准备 MPC 密钥的重加密结果，但不单独写入。
   //    钱包、身份和 MPC 密钥在同一次 storage.set 中切换，避免中断后密码新旧不一致。
-  const mpcPasswordChange = await mpcService.preparePasswordChange(oldPassword, newPassword);
+  // Device setup may have finished during the wallet re-encryption above.
+  // Use one strict read for both preparation and the final version check.
+  const mpcFields = [MpcStorageKeys.MPC_DEVICE_KEYS, MpcStorageKeys.MPC_WIRE_STATE_ENCRYPTION_KEY,
+    MpcStorageKeys.MPC_DEVICE_ID, MpcStorageKeys.MPC_WIRE_STATES];
+  const mpcData = await getStorage(mpcFields);
+  for (const field of mpcFields) snapshot.original[field] = mpcData[field];
+  const mpcPasswordChange = await mpcService.preparePasswordChange(oldPassword, newPassword, mpcData);
 
   // 3) 一次性原子写入钱包、账户、身份和 MPC 密钥，避免 Service Worker 中断后
   //    只有部分数据切换到新密码。
-  await setStorage({
-    [WalletStorageKeys.WALLETS]: nextWalletsMap,
-    [WalletStorageKeys.ACCOUNTS]: nextAccountsMap,
-    [IdentityStorageKeys.IDENTITIES]: nextIdentitiesMap,
-    ...mpcPasswordChange.storageItems
-  });
+  await commitWalletSnapshot(snapshot, mpcPasswordChange.storageItems);
   mpcService.completePasswordChange(mpcPasswordChange);
 
   cachePassword(newPassword, TIMEOUTS.PASSWORD);

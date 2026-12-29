@@ -4,7 +4,7 @@
  */
 
 import { getTimestamp } from '../common/utils/time-utils.js';
-import { clearStorage, getAllStorage, setStorage } from './storage-base.js';
+import { clearStorage, getAllStorage, replaceStorage } from './storage-base.js';
 
 // ==================== 存储键 ====================
 export {
@@ -24,6 +24,7 @@ export {
 export {
   getStorage,
   setStorage,
+  replaceStorage,
   removeStorage,
   clearStorage,
   getAllStorage,
@@ -231,11 +232,7 @@ export async function importAllData(backup) {
       throw new Error('Invalid backup data');
     }
 
-    // 清空现有数据
-    await clearStorage();
-
-    // 导入备份数据
-    await setStorage(backup.data);
+    await replaceStorage(backup.data);
 
     console.log('✅ Data imported successfully');
   } catch (error) {

@@ -600,7 +600,7 @@ export async function changeWalletPassword(wallet, accounts, oldPassword, newPas
  * @param {number} index
  * @returns {string}
  */
-function generateAccountId(walletId, index) {
+export function generateAccountId(walletId, index) {
   return `${walletId}_${index}`;
 }
 

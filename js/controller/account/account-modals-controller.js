@@ -149,15 +149,18 @@ export class AccountModalsController {
     try {
       closeModal('deleteAccountModal');
 
+      const wallets = await this.wallet.getWalletList();
+      const owner = wallets.find(wallet => wallet.accounts?.some(account => account.id === accountId));
+      const last = owner?.accounts.length === 1;
       const password = await this.promptPassword({
-        title: '删除账户',
-        confirmText: '确认删除',
+        title: last ? '删除最后一个账户将同时删除本机钱包' : '删除账户',
+        confirmText: last ? '确认删除钱包' : '确认删除',
         placeholder: '输入密码',
         onConfirm: async (input) => {
           if (!input || input.length < 8) {
             throw new Error('密码至少需要8位字符');
           }
-          await this.wallet.deleteAccount(accountId, input);
+          await this.wallet.deleteAccount(accountId, input, last ? owner.id : null);
         }
       });
       if (!password) return;

@@ -519,9 +519,9 @@ export class WalletDomain extends BaseDomain {
    * @param {string} password - 密码
    * @returns {Promise<Object>} 删除结果
    */
-  async deleteAccount(accountId, password) {
+  async deleteAccount(accountId, password, confirmedWalletId = null) {
     const result = await this._sendMessage(WalletMessageType.DELETE_ACCOUNT, {
-      accountId,
+      accountId, confirmedWalletId,
       password
     });
 
@@ -1269,6 +1269,10 @@ export class WalletDomain extends BaseDomain {
 
   async enableCustody(options = {}) {
     return await this._sendMessage(WalletMessageType.CUSTODY_ENABLE, options);
+  }
+
+  async deleteCustody(options) {
+    return await this._sendMessage(WalletMessageType.CUSTODY_DELETE, options);
   }
 
   async disableCustody(options = {}) {

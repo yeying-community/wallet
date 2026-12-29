@@ -51,7 +51,7 @@ const fetchCalls = [];
 const fetchResponses = []; // { status, body, headers } | 'reject' | null(默认值)
 
 globalThis.fetch = async (url, options = {}) => {
-  fetchCalls.push({ url: String(url), method: options.method || 'GET', body: options.body });
+  fetchCalls.push({ url: String(url), method: options.method || 'GET', body: options.body, headers: options.headers });
   const next = fetchResponses.shift();
   // 默认（未排队）= 404：让 sync-service 走"远端不存在"路径，避免污染其它用例。
   if (next === undefined) {
@@ -261,6 +261,7 @@ test('_buildPayload 正确产出 accounts/contacts/networkIds', async () => {
 });
 
 test('_buildPayload v2 收录非 EVM 账户并带 namespace/chainKey', async () => {
+  await ops.saveWallet({ ...(await ops.getWallets()).w1, accountCount: 2 });
   // 同一 HD 钱包下再塞一个非 EVM（Tron）账户（index 为全局计数，取 1）
   await ops.saveAccount({
     id: 'w1_tron_1', walletId: 'w1', name: 'Tron 账户', index: 1,
@@ -337,7 +338,7 @@ test('_applyRemotePayload 按 LWW 合并账户（远端 nameUpdatedAt 更新则�
     accountCount: 2,
     accounts: [
       { index: 0, address: '0x1111111111111111111111111111111111111111', name: 'Renamed by remote', nameUpdatedAt: 9999 },
-      { index: 1, address: '0x3333333333333333333333333333333333333333', name: 'New from remote', nameUpdatedAt: 9999 }
+      { index: 1, address: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8', name: 'New from remote', nameUpdatedAt: 9999 }
     ],
     contacts: [],
     networkIds: ['0x1']
@@ -357,6 +358,8 @@ test('_applyRemotePayload v2 按 namespace 重派生非 EVM（Tron）账户', as
   const stateModule = await import('../js/background/state.js');
   stateModule.state.passwordCache = 'TestPassword123';
 
+  const { deriveTronSubAccount } = await import('../js/background/vault.js');
+  const expected = await deriveTronSubAccount((await ops.getWallets()).w1, 1, 'Tron', 'TestPassword123');
   const remotePayload = {
     version: 2,
     updatedAt: Date.now(),
@@ -364,7 +367,7 @@ test('_applyRemotePayload v2 按 namespace 重派生非 EVM（Tron）账户', as
     accountCount: 2,
     accounts: [
       { index: 0, address: '0x1111111111111111111111111111111111111111', namespace: 'eip155', chainKey: 'eip155:1', name: 'EVM', nameUpdatedAt: 1 },
-      { index: 1, address: 'TJRabPrwbZy45sbavfcjinPJC18kjpRTv8', namespace: 'tron', chainKey: 'tron:mainnet', name: 'Tron from remote', nameUpdatedAt: 9999 }
+      { index: 1, address: expected.address, namespace: 'tron', chainKey: 'tron:mainnet', name: 'Tron from remote', nameUpdatedAt: 9999 }
     ],
     contacts: [],
     networkIds: []
@@ -374,7 +377,7 @@ test('_applyRemotePayload v2 按 namespace 重派生非 EVM（Tron）账户', as
   const merged = await ops.getWalletAccounts('w1');
   const tron = merged.find((a) => a.index === 1);
   assert.ok(tron, '应按 namespace 派生出 index 1 的账户');
-  // 由助记词重派生的真实 Tron 地址（Base58，T 开头），而非远端携带的地址
+  assert.equal(tron.address, expected.address);
   assert.match(String(tron.address), /^T[1-9A-HJ-NP-Za-km-z]+$/);
   assert.equal(tron.namespace, 'tron');
   assert.equal(tron.name, 'Tron from remote');
@@ -418,6 +421,7 @@ test('新设备必须先用助记词恢复密钥，再应用远端元数据', as
 test('pushAll 走 PUT，body 是带 cipher 的 JSON envelope', async () => {
   await backupSyncService._prepareContexts('TestPassword123');
   fetchResponses.length = 0;
+  fetchResponses.push({ status: 404 }); // GET
   // MKCOL 可能被触发（status 405/409 视同成功）；PUT 返回 200
   fetchResponses.push({ status: 405, headers: {} }); // MKCOL 已存在
   fetchResponses.push({ status: 200, headers: { ETag: '"new-etag"' } });
@@ -427,6 +431,7 @@ test('pushAll 走 PUT，body 是带 cipher 的 JSON envelope', async () => {
 
   const putCall = fetchCalls.find((c) => c.method === 'PUT');
   assert.ok(putCall, '应发出 PUT 请求');
+  assert.equal(putCall.headers.get('If-None-Match'), '*');
   assert.match(putCall.url, /payload\..+\.json\.enc$/, 'URL 含 fingerprint + payload.json.enc');
   const envelope = JSON.parse(putCall.body);
   assert.ok(envelope.cipher, 'envelope 含 cipher');
@@ -471,6 +476,29 @@ test('远端 payload 时间倒退 → 阻止应用并记录回滚冲突', async 
   assert.equal(settings[0].remoteUpdatedAt, 1000);
 });
 
+test('pushAll 检测到远端版本回退时保留本地待同步状态', async () => {
+  await backupSyncService._prepareContexts('TestPassword123');
+  const context = backupSyncService._contexts.get('w1');
+  backupSyncService._remoteMeta[context.fingerprint] = { maxPayloadUpdatedAt: 2000 };
+  const { encryptObject } = await import('../js/common/crypto/index.js');
+  const body = await encryptObject({
+    version: 2,
+    updatedAt: 1000,
+    accounts: [],
+    contacts: [],
+    networkIds: []
+  }, context.syncKey);
+  fetchResponses.push({ status: 200, headers: { ETag: '"rolled-back"' }, body });
+
+  await ops.updateUserSetting(SETTINGS.dirty, true);
+  backupSyncService._dirty = true;
+  await backupSyncService.pushAll('manual');
+
+  assert.equal(backupSyncService._dirty, true);
+  assert.equal(await ops.getUserSetting(SETTINGS.dirty, false), true);
+  assert.equal(fetchCalls.some(call => call.method === 'PUT'), false);
+});
+
 // ── onLocked 停自动同步并清 context ──
 
 test('onLocked 停止自动同步并清空 _contexts', async () => {
@@ -494,6 +522,7 @@ test('onLocked 停止自动同步并清空 _contexts', async () => {
 test('pushAll 成功后写入活动日志（action=push）', async () => {
   await backupSyncService._prepareContexts('TestPassword123');
   fetchResponses.length = 0;
+  fetchResponses.push({ status: 404 }); // GET
   fetchResponses.push({ status: 405, headers: {} }); // MKCOL
   fetchResponses.push({ status: 200, headers: { ETag: '"x"' } }); // PUT
 
@@ -505,4 +534,60 @@ test('pushAll 成功后写入活动日志（action=push）', async () => {
   const pushLog = logs.find((l) => l.action === 'push' && l.reason === 'manual');
   assert.ok(pushLog, '应写入 action=push / reason=manual 的日志');
   assert.match(pushLog.message, /推送/);
+});
+test('WebDAV 账户冲突、缺少密码或派生地址不符均禁止写回和部分合并', async () => {
+  const service = backupSyncService;
+  await service._prepareContexts('TestPassword123');
+  const payload = await service._buildPayload('w1', 'original');
+  const before = await ops.getWalletAccounts('w1');
+  const getPassword = service._getCachedPassword;
+  const { encryptObject } = await import('../js/common/crypto/index.js');
+  const { syncKey } = service._contexts.get('w1');
+  try {
+    for (const [index, password] of [[0, 'TestPassword123'], [1, null], [1, 'TestPassword123']]) {
+      const invalid = { ...payload.accounts[0], index, address: '0x3333333333333333333333333333333333333333' };
+      const renamed = { ...payload.accounts[0], name: 'changed', nameUpdatedAt: Date.now() };
+      const accounts = index === 0 ? [invalid] : [renamed, invalid];
+      service._getCachedPassword = async () => password;
+      const body = await encryptObject({ ...payload, accounts, accountCount: accounts.length }, syncKey);
+      fetchResponses.push({status: 200, headers: { ETag: '"v1"' }, body});
+      await assert.rejects(service._syncWallet('w1','manual'), /索引冲突|锁定|派生校验/);
+      assert.deepEqual(await ops.getWalletAccounts('w1'), before);
+      assert.equal(fetchCalls.some(call => call.method === 'PUT'), false);
+    }
+  } finally { service._getCachedPassword = getPassword; }
+});
+
+test('WebDAV 旧版本条件写入失败后不无条件重试', async () => {
+  const service = backupSyncService;
+  await service._prepareContexts('TestPassword123');
+  const { syncKey } = service._contexts.get('w1');
+  const { encryptObject } = await import('../js/common/crypto/index.js');
+  const body = await encryptObject(await service._buildPayload('w1', 'original'), syncKey);
+  fetchResponses.push({status: 200, headers: { ETag: '"v1"' }, body}, {status:405}, {status:412});
+  await assert.rejects(service._syncWallet('w1', 'manual'), /412/);
+  const writes = fetchCalls.filter(call => call.method === 'PUT');
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].headers.get('If-Match'), '"v1"');
+});
+
+test('没有已解锁的钱包或上传期间又发生本机修改时保持待同步', async () => {
+  backupSyncService.markDirty('before-unlock');
+  await backupSyncService.pushAll();
+  assert.equal(backupSyncService._dirty, true);
+  await backupSyncService._prepareContexts('TestPassword123');
+  const write = backupSyncService._writeRemote;
+  let uploaded = 0;
+  backupSyncService._writeRemote = async () => {
+    if (++uploaded === 1) backupSyncService.markDirty('during-upload');
+  };
+  try {
+    for (const expected of [true, false]) {
+      fetchResponses.push({ status: 404 });
+      await backupSyncService.pushAll();
+      assert.equal(backupSyncService._dirty, expected);
+      assert.equal(await ops.getUserSetting(SETTINGS.dirty, false), expected);
+    }
+    assert.equal(uploaded, 2);
+  } finally { backupSyncService._writeRemote = write; }
 });

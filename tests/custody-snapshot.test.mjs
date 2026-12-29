@@ -91,6 +91,17 @@ test('failed reads and incomplete account or identity maps cannot produce an upl
   await assert.rejects(read(), /资料不完整/);
 });
 
+test('旧版 WebDAV 索引高水位可规范化为实际账户数并安全上传', async () => {
+  data.accounts.c = {
+    ...account, id: 'c', index: 2, address: 'address-3', encryptedPrivateKey: 'fixture-3'
+  };
+  data.wallets.local.accountCount = 3;
+  const snapshot = await readCustodySnapshot(endpoint, account);
+  assert.deepEqual(snapshot.accounts.map(item => item.index), [0, 2]);
+  assert.equal(snapshot.wallet.accountCount, 2);
+  assert.equal(snapshot.fingerprint.accountIds.length, 2);
+});
+
 test('custody settings distinguish legacy, restored and confirmed backups without writing to the network', async () => {
   const { handleGetCustodySettings, onCustodyUnlocked } = await import('../js/background/operations/custody.js');
   const message = async () => (await handleGetCustodySettings()).settings.lastConflict;

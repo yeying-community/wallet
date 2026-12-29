@@ -104,6 +104,7 @@ test('多钱包+子账户改密后全部账户只认新密码、旧密码失效'
 });
 
 test('改密失败（旧密码错误）时不改动任何存储', async () => {
+  await chrome.storage.local.clear();
   const created = await ops.handleCreateHDWallet('Acc1', P);
   const walletId = created.wallet.id;
   const mainId = created.account.id;

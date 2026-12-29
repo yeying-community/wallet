@@ -187,6 +187,7 @@ export class MpcSettingsController {
       await this.handleCustodySync();
     });
 
+    document.getElementById('custodyDeleteBtn')?.addEventListener('click', () => this.handleCustodyDelete());
     const custodyDetailBtn = document.getElementById('custodyDetailBtn');
     if (custodyDetailBtn) {
       custodyDetailBtn.addEventListener('click', () => this.openCustodyDetailPage());
@@ -486,6 +487,7 @@ export class MpcSettingsController {
     const recordSummary = document.getElementById('custodyRecordSummary');
     const lastSyncSummary = document.getElementById('custodyLastSyncSummary');
     const syncButton = document.getElementById('custodySyncBtn');
+    document.getElementById('custodyDeleteBtn')?.classList.toggle('hidden', !settings.backup);
 
     const endpoint = settings.endpoint || DEFAULT_CUSTODY_ENDPOINT;
     const status = settings.lastStatus || {};
@@ -604,19 +606,39 @@ export class MpcSettingsController {
     }
   }
 
+  async handleCustodyDelete() {
+    const { endpoint, backup } = this.custodySettings || {};
+    if (!backup) return;
+    const warning = '确认永久删除这份云端备份？删除后将无法从云端恢复，本机钱包会保留。';
+    if (!globalThis.confirm([warning, endpoint, backup.address, backup.walletId, backup.expectedUpdatedAt].join('\n'))) return;
+    try {
+      const password = await this.requestPassword?.();
+      if (!password) return;
+      showWaiting();
+      const result = await this.wallet.deleteCustody({ ...backup, endpoint, password, confirmed: true });
+      if (!result?.success) throw new Error(result?.error || '删除失败');
+      showSuccess('已删除云端备份');
+    } catch (error) {
+      showError(error.message);
+    } finally {
+      hideWaiting();
+      await this.loadCustodySettings();
+    }
+  }
+
   async handleCustodyToggle(enabled) {
     const toggle = document.getElementById('custodyEnabledToggle');
     try {
-      const form = await this.saveCustodyFormSettings();
-      const password = await this.requestPassword?.();
-      if (!password) {
+      const form = enabled ? await this.saveCustodyFormSettings() : {};
+      const password = enabled ? await this.requestPassword?.() : null;
+      if (enabled && !password) {
         if (toggle) toggle.checked = !enabled;
         return;
       }
       showWaiting();
       const result = enabled
         ? await this.wallet.enableCustody({ ...form, password })
-        : await this.wallet.disableCustody({ endpoint: form.endpoint, password });
+        : await this.wallet.disableCustody();
       if (!result?.success) {
         throw new Error(result?.error || (enabled ? '开启失败' : '关闭失败'));
       }
@@ -624,7 +646,7 @@ export class MpcSettingsController {
         this.custodySettings = result.settings;
         this.renderCustodySettings(result.settings);
       }
-      const message = enabled ? '云端密钥托管已开启' : '云端密钥托管已关闭';
+      const message = enabled ? '云端密钥托管已开启' : '本机已暂停自动备份，云端备份已保留';
       showSuccess(result.result?.linkedExisting ? '已关联云端备份，原备份未改动' : message);
     } catch (error) {
       console.error('[MpcSettings] 更新托管开关失败:', error);
