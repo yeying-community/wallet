@@ -30,6 +30,45 @@ test('renderCustodySettings keeps summary values unbolded and allows sync when e
   assert.equal(elements.custodySyncBtn.title, '立即同步托管数据');
 });
 
+test('custody actions use persisted settings before the form loads and after cancelled edits', async () => {
+  const { document, elements } = createDocument({
+    globalToast: { tagName: 'div' },
+    globalWaitingOverlay: { tagName: 'div', _classes: 'hidden' },
+    custodyEnabledToggle: { tagName: 'input' },
+    custodyEndpointInput: { tagName: 'input' }
+  });
+  globalThis.document = document;
+  const saved = { enabled: true, endpoint: 'https://saved.example' };
+  const calls = [];
+  const controller = new MpcSettingsController({
+    wallet: {
+      updateCustodySettings: async () => { calls.push('unexpected save'); },
+      enableCustody: async (options) => {
+        calls.push(options);
+        return { success: true, settings: saved };
+      },
+      getCustodyStatus: async (options) => {
+        calls.push(options);
+        return { success: true, settings: saved, status: { passkeyBound: true } };
+      }
+    },
+    requestPassword: async () => 'password'
+  });
+
+  elements.custodyEndpointInput.value = '';
+  await controller.handleCustodyToggle(true);
+  assert.equal(elements.custodyEndpointInput.value, saved.endpoint);
+  elements.custodyEndpointInput.value = 'https://cancelled.example';
+  await controller.handleCustodySync();
+  elements.custodyEndpointInput.value = 'https://cancelled.example';
+  await controller.handleCustodyStatusCheck();
+  assert.deepEqual(calls, [
+    { password: 'password' },
+    { password: 'password', forceRefresh: true },
+    { password: 'password' }
+  ]);
+});
+
 test('handleCustodySync lets backend refresh passkey binding state', async () => {
   const { document, elements } = createDocument({
     globalToast: { tagName: 'div' },

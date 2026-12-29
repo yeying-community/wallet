@@ -561,14 +561,10 @@ export class MpcSettingsController {
 
   async handleCustodyStatusCheck() {
     try {
-      const form = await this.saveCustodyFormSettings();
       const password = await this.requestPassword?.();
       if (!password) return;
       showWaiting();
-      const result = await this.wallet.getCustodyStatus({
-        endpoint: form.endpoint,
-        password
-      });
+      const result = await this.wallet.getCustodyStatus({ password });
       if (!result?.success) {
         throw new Error(result?.error || '检查失败');
       }
@@ -592,8 +588,7 @@ export class MpcSettingsController {
       const password = await this.requestPassword?.();
       if (!password) return;
       showWaiting();
-      const form = this.readCustodyForm();
-      const result = await this.wallet.enableCustody({ ...form, password, forceRefresh: true });
+      const result = await this.wallet.enableCustody({ password, forceRefresh: true });
       if (!result?.success) throw new Error(result?.error || '同步失败');
       this.custodySettings = result.settings || this.custodySettings;
       this.renderCustodySettings(this.custodySettings);
@@ -629,7 +624,8 @@ export class MpcSettingsController {
   async handleCustodyToggle(enabled) {
     const toggle = document.getElementById('custodyEnabledToggle');
     try {
-      const form = enabled ? await this.saveCustodyFormSettings() : {};
+      // The hidden config form may still be empty during startup or contain
+      // cancelled edits. Only an explicit save may change the backup endpoint.
       const password = enabled ? await this.requestPassword?.() : null;
       if (enabled && !password) {
         if (toggle) toggle.checked = !enabled;
@@ -637,7 +633,7 @@ export class MpcSettingsController {
       }
       showWaiting();
       const result = enabled
-        ? await this.wallet.enableCustody({ ...form, password })
+        ? await this.wallet.enableCustody({ password })
         : await this.wallet.disableCustody();
       if (!result?.success) {
         throw new Error(result?.error || (enabled ? '开启失败' : '关闭失败'));
