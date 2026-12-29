@@ -1,6 +1,19 @@
 // 界面中文 → 英文(由界面文字整体抽取后翻译;legacy-text.js 里人工维护的条目优先)。
 // 静态条目按整段文字匹配;模式条目里的 {0}、{1}… 匹配运行时的值,值本身如在词典里也会被翻译。
 export const extraEnglishText = Object.freeze({
+  "关闭托管只会暂停本机自动备份，云端记录仍可恢复。": "Turning custody off pauses automatic backups on this device. You can still restore cloud backups.",
+  "本机已暂停自动备份，云端备份已保留": "Automatic backups paused on this device. Cloud backups are preserved.",
+  "删除云端备份": "Delete cloud backup",
+  "已删除云端备份": "Cloud backup deleted",
+  "与托管密码相同可留空": "Leave blank if the passwords match",
+  "已有身份资料与备份不同，已保留本机资料。": "Identity data differs from the backup. Kept the local data.",
+  "确认永久删除这份云端备份？删除后将无法从云端恢复，本机钱包会保留。": "Permanently delete this cloud backup? You will lose cloud recovery for this backup. Your local wallet will remain.",
+  "删除最后一个账户将同时删除本机钱包": "Deleting the last account also removes this local wallet",
+  "确认删除钱包": "Confirm wallet deletion",
+  "钱包资料已变更，请重试。": "Wallet data changed. Please try again.",
+  "本地钱包资料不完整，操作已停止。": "Local wallet data is incomplete. Operation stopped.",
+  "本机已有相同索引的不同账户，已停止恢复": "This account index is already in use by a different account. Recovery stopped.",
+  "备份账户地址、链或派生路径校验失败": "Backup address, network or derivation path does not match",
   "已关联云端备份，原备份未改动": "Linked the existing backup. Cloud data is unchanged.",
   "本机尚未关联云端备份。请点击“立即同步”，用钱包密码核对已有备份。": "This device is not linked to a cloud backup yet. Select Sync now and enter your wallet password to check for an existing backup.",
   "本机尚未关联云端备份。请重新开启托管，钱包会先核对已有备份。": "This device is not linked to a cloud backup yet. Turn custody on again to check for an existing backup first.",

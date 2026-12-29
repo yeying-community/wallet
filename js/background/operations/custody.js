@@ -8,26 +8,22 @@ import { ethers } from '../../../lib/ethers-6.16.esm.min.js';
 import { compareAddresses, normalizeAddressForFamily, isValidAddressForFamily } from '../../common/chain/address-normalize.js';
 import {
   getUserSetting,
-  updateUserSettings,
-  getWallet,
-  getAccountList,
-  setSelectedAccountId,
-  saveWallet,
-  saveAccount
+  updateUserSettings
 } from '../../storage/index.js';
-import { saveIdentity, decryptIdentityKeyMaterial } from '../../storage/identity-storage.js';
-import { IdentityStorageKeys, SettingsStorageKeys } from '../../storage/storage-keys.js';
-import { setValue, getStorage } from '../../storage/storage-base.js';
+import { decryptIdentityKeyMaterial } from '../../storage/identity-storage.js';
+import { SettingsStorageKeys } from '../../storage/storage-keys.js';
+import { getStorage } from '../../storage/storage-base.js';
 import { validateIdentityDocument } from '../../common/identity/identity-document.js';
-import { getWalletMnemonic, getAccountPrivateKey, WALLET_TYPE } from '../vault.js';
+import { getWalletMnemonic, getAccountPrivateKey, createWalletInstance, WALLET_TYPE } from '../vault.js';
 import { ensureTargetUcanToken } from '../target-ucan-manager.js';
 import { refreshIdentityCredentialsAfterRestore } from '../identity-presentation.js';
 import {
   readCustodyBase, readCustodySelection, readCustodySnapshot, saveCustodyBase, removeCustodyBase,
-  needsManualSync, sameRecoveryData
+  needsManualSync, sameRecoveryData, baseKey, buildCustodyBase
 } from '../custody-snapshot.js';
 import { CustodyClient } from '../custody-client.js';
-import { handleImportHDWallet, handleSwitchAccount, deriveSubAccountByNamespace, handleImportPrivateKeyWalletByNamespace } from './wallet.js';
+import { assertLocalPassword, planWalletRestore, planIdentityRestore, rememberUnlockedAccount, validateIdentityKeyMaterial } from './wallet.js';
+import { readWalletSnapshot, commitWalletSnapshot, pauseImportedBackups } from '../wallet-snapshot.js';
 
 const DEFAULT_CUSTODY_ENDPOINT = 'https://node.yeying.pub';
 const DEFAULT_CUSTODY_UCAN_RESOURCE = 'custody';
@@ -96,10 +92,13 @@ async function getCustodySettingsForDisplay() {
   const settings = await getCustodySettingsRaw();
   // Older releases persisted a restore-only hint after a failed attempt.
   const needsVersionCheck = (settings.enabled && !settings.lastConflict) || settings.lastConflict === VERSION_REQUIRED;
-  if (!needsVersionCheck) return settings;
   try {
     const { account, boundAddress } = await getCustodySigningAccount();
     const base = await readCustodyBase(normalizeEndpoint(settings.endpoint), account.walletId);
+    if (base?.walletId && base.updatedAt && (!base.address || base.address === boundAddress)) {
+      settings.backup = { walletId: base.walletId, expectedUpdatedAt: base.updatedAt, address: account.address };
+    }
+    if (!needsVersionCheck) return settings;
     if (!base) {
       settings.lastConflict = settings.enabled ? CHECK_EXISTING : RETRY_ENABLE;
     } else if (!base.updatedAt || !base.walletId || (base.address && base.address !== boundAddress)) {
@@ -108,7 +107,7 @@ async function getCustodySettingsForDisplay() {
       settings.lastConflict = CONFIRM_RESTORED;
     }
   } catch {
-    settings.lastConflict = '本地钱包资料不完整，已暂停云端备份。';
+    if (needsVersionCheck) settings.lastConflict = '本地钱包资料不完整，已暂停云端备份。';
   }
   return settings;
 }
@@ -154,6 +153,7 @@ async function buildCustodySecret(password, snapshot) {
       address: item.address || '',
       namespace: item.namespace || 'eip155',
       chainKey: item.chainKey || '',
+      zhixingAccount: item.zhixingAccount,
       derivationPath: item.derivationPath || '',
       createdAt: item.createdAt || null,
       privateKey: await getAccountPrivateKey(item, password)
@@ -434,6 +434,7 @@ export function validateCustodySecret(secret) {
   }
   const accountIndex = (account, position) => {
     const explicitIndex = Number(account?.index);
+    if (account?.index != null && (!Number.isSafeInteger(explicitIndex) || explicitIndex < 0)) throw new Error('托管记录账户索引无效');
     if (Number.isInteger(explicitIndex) && explicitIndex >= 0) return explicitIndex;
     const match = String(account?.derivationPath || '').match(/\/(\d+)'?$/);
     return match ? Number(match[1]) : position;
@@ -447,9 +448,9 @@ export function validateCustodySecret(secret) {
   if (new Set(accounts.map(account => account.index)).size !== accounts.length) {
     throw new Error('托管记录包含重复账户索引');
   }
-  if (accounts.some((account, position) => account.index !== position)) {
-    throw new Error('托管记录账户索引不连续');
-  }
+  // Deleted accounts leave gaps. Only derive indices actually in the backup.
+  if (secret.wallet.accountCount != null && secret.wallet.accountCount !== accounts.length) throw new Error('托管记录账户数量不一致');
+  if (secret.selectedIdentityId && !Object.hasOwn(secret.identities, secret.selectedIdentityId)) throw new Error('托管记录缺少所选身份');
   // 跨链族去重：EVM 大小写等价、Tron 大小写敏感，按 account.namespace 走 normalizeAddressForFamily。
   if (new Set(accounts.map(account => normalizeAddressForFamily(account.address, account.namespace))).size !== accounts.length) {
     throw new Error('托管记录包含重复账户地址');
@@ -473,7 +474,6 @@ export function validateCustodySecret(secret) {
         throw new Error('托管记录地址格式无效');
       }
     }
-    if (first.index !== 0) throw new Error('托管记录缺少 HD 主账户');
     return { type: WALLET_TYPE.HD, key: secret.mnemonic, wallet: secret.wallet, accounts, address: first.address, identities: secret.identities || {}, selectedIdentityId: secret.selectedIdentityId || '' };
   }
 
@@ -580,94 +580,25 @@ export async function validateCustodyIdentityMaterials(identities, password) {
     }
     validateIdentityDocument(identity.document);
     const keys = await decryptIdentityKeyMaterial(identity, password);
-    if (!keys?.privateJwk || !keys?.recoveryPrivateJwk) {
-      throw new Error('托管记录身份密钥材料无效');
-    }
+    validateIdentityKeyMaterial(identity, keys);
   }
   return true;
 }
 
+function prepareCustodyWallet(snapshot, material, password) {
+  return planWalletRestore(snapshot, {
+    type: material.type, name: material.wallet.name, accounts: material.accounts,
+    mnemonic: material.key, privateKeys: [material.key]
+  }, password);
+}
+
 export async function importOrReuseCustodyWallet(material, password) {
-  // Custody v1 仅 EVM：material 顶层 `address` 是 EVM 形态（来自
-  // buildAccountIdentity 的默认 eip155）；family 由顶层 accounts[0].namespace
-  // 传递，向下保持与现有 EVM 兼容。Tron 路径在 phase 8 之前由调用方拒绝，
-  // 到达这里时 namespace 必然是 'eip155' 或 undefined。
-  const family = material.accounts?.[0]?.namespace || 'eip155';
-  const expectedAddress = normalizeAddressForFamily(material.address, family);
-  const existing = (await getAccountList()).find(account => (
-    compareAddresses(account?.address, material.address, account.namespace || 'eip155')
-  ));
-  if (existing) {
-    const switched = await handleSwitchAccount(existing.id, password);
-    if (!switched?.success) {
-      throw new Error('当前设备已存在相同地址的钱包，但托管钱包密码不匹配');
-    }
-    const wallet = await getWallet(existing.walletId);
-    if (!wallet) throw new Error('当前设备的钱包记录不完整');
-    if (wallet.type !== material.type) throw new Error('当前设备相同地址的钱包类型不匹配');
-    wallet.name = String(material.wallet?.name || '').trim() || wallet.name;
-    let primaryAccount = existing;
-    if (material.type === WALLET_TYPE.HD) {
-      const localAccounts = await getAccountList();
-      for (const source of material.accounts) {
-        let account = localAccounts.find(item => (
-          compareAddresses(item?.address, source.address, item?.namespace || 'eip155')
-        ));
-        if (!account) {
-          account = await deriveSubAccountByNamespace(wallet, source.index, source, password);
-          if (!account) throw new Error('托管记录包含不支持的账户类型');
-          if (!compareAddresses(account.address, source.address, account.namespace || 'eip155')) {
-            throw new Error('托管记录地址校验失败');
-          }
-          localAccounts.push(account);
-        }
-        if (account.walletId !== wallet.id) throw new Error('当前设备存在归属其他钱包的相同地址账户');
-        account.name = source.name || account.name;
-        account.nameUpdatedAt = source.nameUpdatedAt || account.nameUpdatedAt;
-        account.username = source.username || '';
-        account.usernameUpdatedAt = source.usernameUpdatedAt || 0;
-        await saveAccount(account);
-        if (source.index === 0) primaryAccount = account;
-      }
-      wallet.accountCount = localAccounts.filter(account => account.walletId === wallet.id).length;
-    } else {
-      existing.name = material.accounts[0]?.name || existing.name;
-      existing.nameUpdatedAt = material.accounts[0]?.nameUpdatedAt || existing.nameUpdatedAt;
-      existing.username = material.accounts[0]?.username || '';
-      existing.usernameUpdatedAt = material.accounts[0]?.usernameUpdatedAt || 0;
-      await saveAccount(existing);
-    }
-    await saveWallet(wallet);
-    return { success: true, wallet, account: primaryAccount, reused: true };
-  }
-  const first = material.accounts[0];
-  const result = material.type === WALLET_TYPE.HD
-    ? await handleImportHDWallet(first.name, material.key, password)
-    : await handleImportPrivateKeyWalletByNamespace(first.name, material.key, password, first);
-  if (!result?.success) return result;
-  result.wallet.name = String(material.wallet?.name || '').trim() || result.wallet.name;
-  Object.assign(result.account, {
-    name: first.name || result.account.name,
-    nameUpdatedAt: first.nameUpdatedAt || result.account.nameUpdatedAt,
-    username: first.username || '',
-    usernameUpdatedAt: first.usernameUpdatedAt || 0
-  });
-  await saveAccount(result.account);
-  if (material.type === WALLET_TYPE.HD) {
-    for (const source of material.accounts.filter(item => item.index > 0)) {
-      const account = await deriveSubAccountByNamespace(result.wallet, source.index, source, password);
-      if (!account) throw new Error('托管记录包含不支持的账户类型');
-      if (!compareAddresses(account.address, source.address, account.namespace || 'eip155')) {
-        throw new Error('托管记录地址校验失败');
-      }
-      account.username = source.username || '';
-      account.usernameUpdatedAt = source.usernameUpdatedAt || 0;
-      account.nameUpdatedAt = source.nameUpdatedAt || account.nameUpdatedAt;
-      await saveAccount(account);
-    }
-    result.wallet.accountCount = material.accounts.length;
-  }
-  await saveWallet(result.wallet);
+  const snapshot = await readWalletSnapshot();
+  await assertLocalPassword(snapshot, password);
+  const result = await prepareCustodyWallet(snapshot, material, password);
+  snapshot.selectedAccount = result.account.id;
+  pauseImportedBackups(snapshot, new Set([result.wallet.id]), false);
+  await commitWalletSnapshot(snapshot);
   return result;
 }
 
@@ -689,46 +620,53 @@ export async function handleRestoreCustodySecret(options = {}) {
     if (!record?.ciphertext) throw new Error('托管记录缺少密文');
     if (record.walletId !== walletId) throw new Error('托管记录与所选钱包不匹配');
     const material = validateCustodySecret(await decryptObject(record.ciphertext, password));
-    await validateCustodyIdentityMaterials(material.identities, password);
-    const result = await importOrReuseCustodyWallet(material, password);
-    if (!result?.success) throw new Error(result?.error || '恢复钱包失败');
-    // Recovery must make the restored primary account the active account.
-    // Otherwise presentation requests can continue using the account that
-    // happened to be selected before recovery, which has no matching wallet
-    // credential and yields IDENTITY_WALLET_NOT_VERIFIED.
-    if (result.account?.id) {
-      await setSelectedAccountId(result.account.id);
+    if (material.wallet.id && material.wallet.id !== walletId) throw new Error('托管记录与所选钱包不匹配');
+    const localPassword = options.localPassword || password;
+    if (typeof localPassword !== 'string' || localPassword.length < 8) throw new Error('本机钱包密码至少需要8位字符');
+    const snapshot = await readWalletSnapshot();
+    await assertLocalPassword(snapshot, localPassword);
+    const result = await prepareCustodyWallet(snapshot, material, localPassword);
+    const account = record.address ? result.restored.find(item =>
+      compareAddresses(item.address, record.address, item.namespace || 'eip155')) : result.account;
+    if (!account) throw new Error('托管记录与钱包地址不匹配');
+    snapshot.selectedAccount = account.id;
+    const added = new Set();
+    let preserved = false;
+    if (Array.isArray(material.identities)) throw new Error('托管记录身份材料无效');
+    for (const [id, identity] of Object.entries(material.identities)) {
+      if (identity?.document?.walletIdentityId !== id) throw new Error('托管记录身份材料无效');
+      validateIdentityDocument(identity.document);
+      const keys = validateIdentityKeyMaterial(identity, await decryptIdentityKeyMaterial(identity, password));
+      const plan = await planIdentityRestore(snapshot, identity, keys, localPassword);
+      if (plan.added) added.add(id);
+      preserved ||= plan.preserved;
     }
-    for (const [identityId, identity] of Object.entries(material.identities)) {
-      await saveIdentity(identityId, identity);
-    }
-    const restoredAddress = result?.account?.address || material.accounts?.[0]?.address || '';
-    const restoredChainKey = result?.account?.chainKey || `eip155:${result?.account?.chainId || 1}`;
-    const linkedIdentity = Object.entries(material.identities || {})
-      .find(([, identity]) => identityHasAccountCredential(identity, restoredAddress, restoredChainKey));
-    const preferredIdentityId = linkedIdentity?.[0] || material.selectedIdentityId || '';
+    const chainKey = account.chainKey || 'eip155:1';
+    const linked = Object.keys(material.identities).find(id =>
+      identityHasAccountCredential(snapshot.identities[id], account.address, chainKey));
+    const preferred = linked || material.selectedIdentityId;
+    if (preferred) snapshot.selectedIdentity = preferred;
+    pauseImportedBackups(snapshot, new Set([result.wallet.id]), added.size > 0);
+    const key = baseKey(endpoint, result.wallet.id);
+    if (record.updatedAt) snapshot.bases[key] = buildCustodyBase(record);
+    else delete snapshot.bases[key];
+    const instance = await createWalletInstance(account, localPassword);
+    await commitWalletSnapshot(snapshot);
+    await rememberUnlockedAccount(account, localPassword, instance);
+
     let identityCredentialsSyncError = '';
-    if (preferredIdentityId) {
-      await setValue(IdentityStorageKeys.SELECTED_IDENTITY, preferredIdentityId);
+    if (added.has(preferred)) {
       try {
-        await refreshIdentityCredentialsAfterRestore({ identityId: preferredIdentityId, password });
+        await refreshIdentityCredentialsAfterRestore({ identityId: preferred, password: localPassword });
       } catch (error) {
         identityCredentialsSyncError = error.message || '钱包身份资料凭证同步失败';
-        console.warn('[Custody] restored wallet identity credentials were not synchronized:', identityCredentialsSyncError);
       }
     }
-    // A recovery grants a baseline for the original record. It must not
-    // enable automatic writes on a device that only requested a restore.
-    if (record.updatedAt) {
-      await saveCustodyBase(endpoint, result.wallet.id, record);
-    } else {
-      // A legacy restore invalidates any prior permission to auto-upload.
-      await removeCustodyBase(endpoint, result.wallet.id);
+    const settings = await getCustodySettingsRaw().catch(() => null);
+    if (endpoint === normalizeEndpoint(settings?.endpoint)) {
+      await updateUserSettings({ custodyLastConflict: null }).catch(() => {});
     }
-    if (endpoint === normalizeEndpoint((await getCustodySettingsRaw()).endpoint)) {
-      await updateUserSettings({ custodyLastConflict: null });
-    }
-    return { success: true, wallet: result.wallet, account: result.account, identityCredentialsSyncError };
+    return { success: true, wallet: result.wallet, account, identityCredentialsSyncError, preserved };
   } catch (error) {
     return { success: false, error: error.message || 'Failed to restore custody secret' };
   }
@@ -738,13 +676,22 @@ export async function handleEnableCustody(options = {}) {
   try {
     if (!options.password) throw new Error('请输入钱包密码');
     const result = await uploadCustodySnapshot(await getCustodySettingsRaw(), options);
-    return { success: true, result, settings: await getCustodySettingsRaw() };
+    return { success: true, result, settings: await getCustodySettingsForDisplay() };
   } catch (error) {
     return custodyFailure(error);
   }
 }
 
-export async function handleDisableCustody(options = {}) {
+export async function handleDisableCustody() {
+  try {
+    await updateUserSettings({ custodyEnabled: false });
+    return { success: true, settings: await getCustodySettingsForDisplay() };
+  } catch (error) {
+    return custodyFailure(error);
+  }
+}
+
+export async function handleDeleteCustody(options = {}) {
   try {
     const settings = await getCustodySettingsRaw();
     const endpoint = normalizeEndpoint(options.endpoint || settings.endpoint);
@@ -752,10 +699,14 @@ export async function handleDisableCustody(options = {}) {
     const localWalletId = signer.account.walletId;
     const base = await readCustodyBase(endpoint, localWalletId);
     if (!base?.updatedAt || !base.walletId ||
-        (options.walletId && ![localWalletId, base.walletId].includes(options.walletId)) ||
+        endpoint !== normalizeEndpoint(settings.endpoint) ||
         (base.address && base.address !== signer.boundAddress)) {
       throw new Error(VERSION_REQUIRED);
     }
+    if (options.confirmed !== true || options.walletId !== base.walletId ||
+        options.expectedUpdatedAt !== base.updatedAt) throw new Error('请重新确认要删除的云端备份');
+    if (!options.password) throw new Error('请输入钱包密码');
+    await getAccountPrivateKey(signer.account, options.password);
     const { client } = await versionedClient(settings, signer, options);
     const result = await client.deleteSecret(base.walletId, base.updatedAt);
     if (result?.deleted !== true) throw new Error('未能确认云端备份已删除');
@@ -766,7 +717,7 @@ export async function handleDisableCustody(options = {}) {
       custodyLastStatus: null,
       custodyLastConflict: null
     });
-    return { success: true, settings: await getCustodySettingsRaw() };
+    return { success: true, settings: await getCustodySettingsForDisplay() };
   } catch (error) {
     return custodyFailure(error);
   }

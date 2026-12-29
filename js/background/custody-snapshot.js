@@ -7,7 +7,7 @@ import { getStorage, setMapItem, deleteMapItem } from '../storage/storage-base.j
 
 const BASES = SettingsStorageKeys.CUSTODY_BASES;
 
-function baseKey(endpoint, localWalletId) {
+export function baseKey(endpoint, localWalletId) {
   // Imports generate a new local wallet ID. The remote ID belongs to the
   // original record and must survive re-import, including across restarts.
   return JSON.stringify([endpoint, localWalletId]);
@@ -28,12 +28,16 @@ export async function readCustodyBase(endpoint, localWalletId) {
 }
 
 export async function saveCustodyBase(endpoint, localWalletId, record, fingerprint) {
+  await setMapItem(BASES, baseKey(endpoint, localWalletId), buildCustodyBase(record, fingerprint));
+}
+
+export function buildCustodyBase(record, fingerprint = {}) {
   const walletId = String(record?.walletId || '').trim();
   const updatedAt = String(record?.updatedAt || '').trim();
   if (!walletId || !updatedAt) throw new Error('云端未返回有效的备份版本，请先恢复最新备份。');
-  await setMapItem(BASES, baseKey(endpoint, localWalletId), {
+  return {
     walletId, updatedAt, address: String(record.address || '').toLowerCase(), ...fingerprint
-  });
+  };
 }
 
 export async function removeCustodyBase(endpoint, localWalletId) {

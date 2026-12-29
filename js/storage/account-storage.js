@@ -66,6 +66,10 @@ function withAccountDefaults(account) {
   return next;
 }
 
+export function storedAccount(account) {
+  return { ...withAccountDefaults(account), schemaVersion: SCHEMA_VERSION };
+}
+
 /**
  * 给 popup / 页面看的账户:完整的链身份(namespace、chainKey…),去掉所有加密的密钥材料。
  * 解锁、切换账户、读当前账户都返回这个形状——popup 会缓存它,缺了 namespace / chainKey
@@ -114,7 +118,7 @@ export async function saveAccount(account) {
     if (!account || !account.id) {
       throw new Error('Invalid account object');
     }
-    const enriched = { ...withAccountDefaults(account), schemaVersion: SCHEMA_VERSION };
+    const enriched = storedAccount(account);
     await setMapItem(STORE, account.id, enriched);
     console.log('✅ Account saved:', account.id);
   } catch (error) {
@@ -188,7 +192,7 @@ export async function updateAccount(account) {
     if (!account || !account.id) {
       throw new Error('Invalid account object');
     }
-    const enriched = { ...withAccountDefaults(account), schemaVersion: SCHEMA_VERSION };
+    const enriched = storedAccount(account);
     await setMapItem(STORE, account.id, enriched);
     console.log('✅ Account updated:', account.id);
   } catch (error) {

@@ -293,7 +293,10 @@ test('backup rejects or skips Wallet Identity material whose private and public 
   };
 
   await clearAllData();
-  const imported = await handleImportAccountsFile(tamperedFile, PASSWORD);
+  const rejected = await handleImportAccountsFile(tamperedFile, PASSWORD);
+  assert.equal(rejected.success, false);
+  assert.deepEqual(await getWallets(), {});
+  const imported = await handleImportAccountsFile(tamperedFile, PASSWORD, { skipInvalidIdentities: true });
   assert.equal(imported.success, true);
   assert.equal(imported.imported, 1);
   assert.equal(imported.importedIdentities, 0);
@@ -482,4 +485,106 @@ test('只导一个钱包:不存在的钱包 id 要报错,不是静默导出全�
   const res = await handleExportAccountsFile(PASSWORD, '', { walletId: 'no-such-wallet' });
   assert.equal(res.success, false);
   assert.match(res.error, /没有可导出的本地账户/);
+});
+const ops = await import('../js/background/operations/wallet.js');
+
+async function seedSnapshot() {
+  await clearAllData();
+  const { wallet, mainAccount } = await createHDWallet('Main', PASSWORD);
+  const child = await deriveSubAccount(wallet, 1, 'Second', PASSWORD);
+  await saveWallet({ ...wallet, accountCount: 2 });
+  await saveAccount(mainAccount);
+  await saveAccount(child);
+  const identity = await createWalletIdentity();
+  await saveEncryptedIdentity(identity.document.walletIdentityId, identity, PASSWORD);
+  return { wallet, mainAccount, child };
+}
+
+function contents() {
+  const data = chrome.storage.local._data;
+  return structuredClone(Object.fromEntries(['wallets','accounts','wallet_identities','selected_wallet_identity_id',
+    'current_account_id','custody_bases','mpc_device_keys','mpc_wire_state_encryption_key'].map(k => [k, data[k]])));
+}
+
+test('改密、删除、导出遇到一次读取失败时保留全部钱包和身份', async () => {
+  const { child } = await seedSnapshot();
+  const before = contents();
+  const storage = chrome.storage.local;
+  const get = storage.get;
+  for (const [key, action] of [
+    ['wallet_identities', () => ops.changePassword(PASSWORD, LOCAL_PASSWORD)],
+    ['accounts', () => ops.handleDeleteAccount(child.id, PASSWORD)],
+    ['wallet_identities', () => handleExportAccountsFile(PASSWORD)],
+    ['accounts', () => handleExportAccountsFile(PASSWORD)],
+  ]) {
+    let failed = false;
+    storage.get = async function(keys) {
+      if (!failed && [keys].flat().includes(key)) {
+        failed = true;
+        throw new Error('fixture read failure');
+      }
+      return get.call(this, keys);
+    };
+    try {
+      const result = await action().catch(error => ({ success: false, error: error.message }));
+      assert.equal(failed, true);
+      assert.equal(result.success, false);
+      assert.deepEqual(contents(), before);
+    } finally { storage.get = get; }
+  }
+  assert.equal((await handleExportAccountsFile(PASSWORD)).accountCount, 2);
+});
+
+test('文件末尾账户地址不一致或整批写入失败，已有钱包、账户和身份原样保留', async () => {
+  await seedSnapshot();
+  const { file } = await handleExportAccountsFile(PASSWORD);
+  const payload = await decryptObject(file.ciphertext, PASSWORD);
+  payload.wallets[0].accounts[1].address = payload.wallets[0].accounts[0].address;
+  await seedSnapshot();
+  const before = contents();
+  const bad = await handleImportAccountsFile({ ...file, ciphertext: await encryptObject(payload, PASSWORD) }, PASSWORD);
+  assert.equal(bad.success, false);
+  assert.deepEqual(contents(), before);
+  const storage = chrome.storage.local;
+  const set = storage.set;
+  let writes = 0;
+  storage.set = async items => {
+    writes++;
+    assert.ok(items.wallets && items.accounts && items.wallet_identities);
+    throw new Error('fixture write failure');
+  };
+  try {
+    const failed = await handleImportAccountsFile(file, PASSWORD);
+    assert.equal(failed.success, false);
+    assert.match(failed.error, /fixture write failure/);
+    assert.equal(writes, 1);
+    assert.deepEqual(contents(), before);
+  } finally { storage.set = set; }
+});
+
+test('删除主账户后备份和恢复只派生剩余索引', async () => {
+  const { mainAccount, child } = await seedSnapshot();
+  assert.equal((await ops.handleDeleteAccount(mainAccount.id, PASSWORD)).success, true);
+  const { file, accountCount } = await handleExportAccountsFile(PASSWORD);
+  assert.equal(accountCount, 1);
+  await clearAllData();
+  const result = await handleImportAccountsFile(file, PASSWORD);
+  assert.equal(result.success, true, result.error);
+  assert.deepEqual((await getAccountList()).map(a => [a.index, a.address]), [[1, child.address]]);
+});
+
+test('并发添加子账户不能重复报告同一索引成功，旧快照无法提交', async () => {
+  const { wallet } = await seedSnapshot();
+  const { readWalletSnapshot, commitWalletSnapshot } = await import('../js/background/wallet-snapshot.js');
+  const stale = await readWalletSnapshot();
+  const results = await Promise.all(['A','B'].map(name => ops.handleCreateSubAccount(wallet.id, name, PASSWORD)));
+  const saved = results.filter(r => r.success);
+  assert.ok(saved.length >= 1);
+  const accounts = await getAccountList();
+  assert.equal(accounts.length, 2 + saved.length);
+  assert.equal(new Set(accounts.map(a => a.index)).size, accounts.length);
+  const before = contents();
+  stale.wallets[wallet.id].name = 'stale';
+  await assert.rejects(commitWalletSnapshot(stale), /资料已变更/);
+  assert.deepEqual(contents(), before);
 });

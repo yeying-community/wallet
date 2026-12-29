@@ -11,6 +11,7 @@ globalThis.chrome = {
     local: {
       async get(key) {
         if (key === null) return { ...storageData };
+        if (Array.isArray(key)) return Object.fromEntries(key.map(k => [k, storageData[k]]));
         return { [key]: storageData[key] };
       },
       async set(values) { Object.assign(storageData, values); },

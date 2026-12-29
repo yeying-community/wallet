@@ -4,14 +4,12 @@
  */
 
 import { encryptObject, decryptObject, hashHex } from '../common/crypto/index.js';
-import { normalizeAddressForFamily, isValidAddressForFamily } from '../common/chain/address-normalize.js';
+import { readWalletSnapshot, commitWalletSnapshot } from './wallet-snapshot.js';
+import { storedAccount } from '../storage/account-storage.js';
+import { compareAddresses, normalizeAddressForFamily, isValidAddressForFamily } from '../common/chain/address-normalize.js';
 import { getTimestamp } from '../common/utils/time-utils.js';
 import {
   getWallets,
-  getWalletAccounts,
-  saveAccount,
-  updateAccount,
-  saveWallet,
   getNetworks,
   getUserSetting,
   updateUserSetting,
@@ -228,7 +226,7 @@ class BackupSyncService {
 
     const walletIds = Array.from(this._contexts.keys());
     for (const walletId of walletIds) {
-      await this._pushWallet(walletId, reason);
+      await this._syncWallet(walletId, reason);
     }
 
     this._dirty = false;
@@ -385,13 +383,15 @@ class BackupSyncService {
     const context = this._contexts.get(walletId);
     if (!context) return;
 
-    const remotePayload = await this._pullRemote(context, reason);
+    // Every PUT, including a deferred push, needs its own validated GET.
+    const condition = {};
+    const remotePayload = await this._pullRemote(context, reason, condition);
     if (remotePayload?.rollbackDetected) return;
     if (remotePayload) {
       await this._applyRemotePayload(walletId, remotePayload, reason);
     }
 
-    await this._pushWallet(walletId, reason);
+    await this._pushWallet(walletId, reason, condition);
   }
 
   async _pullRemoteIfChanged(reason) {
@@ -436,7 +436,7 @@ class BackupSyncService {
     return true;
   }
 
-  async _pushWallet(walletId, reason) {
+  async _pushWallet(walletId, reason, condition) {
     const context = this._contexts.get(walletId);
     if (!context) return;
 
@@ -444,7 +444,7 @@ class BackupSyncService {
     if (!payload) return;
 
     try {
-      await this._writeRemote(context, payload);
+      await this._writeRemote(context, payload, condition);
       await updateUserSetting(SETTINGS_KEYS.lastPushAt, getTimestamp()).catch(() => {});
       await this._appendActivityLog(this._buildLogEntry({
         level: 'info',
@@ -463,13 +463,12 @@ class BackupSyncService {
     }
   }
 
-  async _pullRemote(context, reason = '') {
+  async _pullRemote(context, reason = '', condition = null) {
     const primaryPath = await this._payloadPath(context.fingerprint);
     const response = await this._webdavRequest('GET', primaryPath);
-    if (!response) {
-      return null;
-    }
+    if (!response) throw new Error('WebDAV GET failed');
     if (response.status === 404) {
+      if (condition) condition['If-None-Match'] = '*';
       this._clearRemoteMetaEntry(context.fingerprint);
       return null;
     }
@@ -479,7 +478,7 @@ class BackupSyncService {
     }
 
     const text = await response.text();
-    if (!text) return null;
+    if (!text) throw new Error('WebDAV 备份为空，已停止同步');
 
     let ciphertext = text;
     try {
@@ -496,6 +495,10 @@ class BackupSyncService {
       return { rollbackDetected: true };
     }
     const etag = response.headers.get('ETag') || '';
+    if (condition) {
+      if (!/^"[^"]*"$/.test(etag)) throw new Error('WebDAV 未提供可校验的版本，已停止写入');
+      condition['If-Match'] = etag;
+    }
     const lastModified = response.headers.get('Last-Modified') || '';
     this._setRemoteMetaEntry(context.fingerprint, {
       etag: etag || undefined,
@@ -516,7 +519,8 @@ class BackupSyncService {
     return payload;
   }
 
-  async _writeRemote(context, payload) {
+  async _writeRemote(context, payload, condition) {
+    if (!condition?.['If-Match'] && condition?.['If-None-Match'] !== '*') throw new Error('WebDAV 缺少备份版本');
     await this._ensureDirectory();
 
     const ciphertext = await encryptObject(payload, context.syncKey);
@@ -530,6 +534,7 @@ class BackupSyncService {
     const body = JSON.stringify(envelope);
     const response = await this._webdavRequest('PUT', await this._payloadPath(context.fingerprint), {
       headers: {
+        ...condition,
         'Content-Type': 'application/json'
       },
       body
@@ -589,11 +594,11 @@ class BackupSyncService {
   }
 
   async _buildPayload(walletId, reason) {
-    const walletsMap = await getWallets();
-    const wallet = walletsMap?.[walletId];
+    const snapshot = await readWalletSnapshot();
+    const wallet = snapshot.wallets[walletId];
     if (!wallet || wallet.type !== WALLET_TYPE.HD) return null;
 
-    const accounts = await getWalletAccounts(walletId);
+    const accounts = Object.values(snapshot.accounts).filter(item => item.walletId === walletId);
     // v2 family-aware payload: carry ALL accounts (EVM + Tron/Solana/Bitcoin)
     // with their namespace/chainKey so a restoring device can re-derive each one
     // via the correct chain. Within an HD wallet `index` is a single shared
@@ -674,11 +679,11 @@ class BackupSyncService {
   async _applyRemotePayload(walletId, remotePayload, reason) {
     if (!remotePayload || !Array.isArray(remotePayload.accounts)) return;
 
-    const walletsMap = await getWallets();
-    const wallet = walletsMap?.[walletId];
+    const snapshot = await readWalletSnapshot();
+    const wallet = snapshot.wallets[walletId];
     if (!wallet || wallet.type !== WALLET_TYPE.HD) return;
 
-    const localAccounts = await getWalletAccounts(walletId);
+    const localAccounts = Object.values(snapshot.accounts).filter(item => item.walletId === walletId);
     const localByIndex = new Map();
     localAccounts.forEach(account => {
       const index = Number.isFinite(account.index) ? account.index : 0;
@@ -687,7 +692,9 @@ class BackupSyncService {
 
     const remoteByIndex = new Map();
     remotePayload.accounts.forEach(account => {
-      if (!account || !Number.isFinite(account.index)) return;
+      if (!Number.isSafeInteger(account?.index) || account.index < 0 || remoteByIndex.has(account.index)) {
+        throw new Error('WebDAV 备份账户索引无效或重复');
+      }
       remoteByIndex.set(account.index, account);
     });
 
@@ -695,17 +702,15 @@ class BackupSyncService {
 
     this._suppressStorageEvents = true;
     try {
-      const remoteAccountCount = Number.isFinite(remotePayload.accountCount)
-        ? remotePayload.accountCount
-        : null;
-
       for (const [index, remote] of remoteByIndex.entries()) {
         const local = localByIndex.get(index);
         const remoteUpdatedAt = remote.nameUpdatedAt || remote.updatedAt || remote.createdAt || 0;
 
         if (local) {
-          if (remote.address && local.address && normalizeAddressForFamily(remote.address, remote.namespace) !== normalizeAddressForFamily(local.address, local.namespace)) {
-            continue;
+          if (accountNamespace(remote) !== accountNamespace(local) ||
+              (remote.chainKey && local.chainKey && remote.chainKey !== local.chainKey) ||
+              !compareAddresses(remote.address, local.address, accountNamespace(local))) {
+            throw new Error('WebDAV 备份与本机账户索引冲突，已停止同步');
           }
 
           const nextAccount = { ...local };
@@ -735,44 +740,27 @@ class BackupSyncService {
             accountChanged = true;
           }
           if (accountChanged) {
-            await updateAccount(nextAccount);
+            snapshot.accounts[local.id] = nextAccount;
             changed = true;
           }
         } else {
-          // missing account, try to derive
           const password = await this._getCachedPassword();
-          if (!password) {
-            continue;
+          if (!password) throw new Error('钱包已锁定，无法恢复 WebDAV 账户');
+          const derived = await this._deriveAccountForNamespace(wallet, index, remote, password);
+          if (!derived || snapshot.accounts[derived.id] ||
+              !compareAddresses(derived.address, remote.address, accountNamespace(remote)) ||
+              (remote.chainKey && remote.chainKey !== storedAccount(derived).chainKey)) {
+            throw new Error('WebDAV 备份账户派生校验失败，已停止同步');
           }
-
-          try {
-            const derived = await this._deriveAccountForNamespace(wallet, index, remote, password);
-            if (!derived) {
-              continue;
-            }
-            if (remoteUpdatedAt) {
-              derived.nameUpdatedAt = remoteUpdatedAt;
-            }
-            if (typeof remote.username === 'string') derived.username = remote.username;
-            if (remote.usernameUpdatedAt) derived.usernameUpdatedAt = remote.usernameUpdatedAt;
-            await saveAccount(derived);
-            wallet.accountCount = Math.max(wallet.accountCount || 0, index + 1);
-            await saveWallet(wallet);
-            changed = true;
-          } catch (error) {
-            console.warn('[BackupSync] derive account failed:', error?.message || error);
-          }
-        }
-      }
-
-      if (remoteAccountCount != null) {
-        const nextCount = Math.max(wallet.accountCount || 0, remoteAccountCount);
-        if (nextCount !== wallet.accountCount) {
-          wallet.accountCount = nextCount;
-          await saveWallet(wallet);
+          if (remoteUpdatedAt) derived.nameUpdatedAt = remoteUpdatedAt;
+          if (typeof remote.username === 'string') derived.username = remote.username;
+          if (remote.usernameUpdatedAt) derived.usernameUpdatedAt = remote.usernameUpdatedAt;
+          snapshot.accounts[derived.id] = storedAccount(derived);
+          wallet.accountCount = (wallet.accountCount ?? localAccounts.length) + 1;
           changed = true;
         }
       }
+      if (changed) await commitWalletSnapshot(snapshot);
 
       await this._mergeContacts(remotePayload.contacts || []);
       await this._mergeNetworkIds(remotePayload.networkIds || []);

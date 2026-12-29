@@ -134,7 +134,8 @@ import {
   handleGetCustodySecret,
   handleRestoreCustodySecret,
   handleEnableCustody,
-  handleDisableCustody
+  handleDisableCustody,
+  handleDeleteCustody
 } from './operations/custody.js';
 import { state } from './state.js';
 import { getFeeRate as getBitcoinFeeRate } from '../chain/adapters/bip122/rpc.js';
@@ -1160,7 +1161,7 @@ const popupHandlers = new Map([
     identityPassword: data?.identityPassword,
     skipInvalidIdentities: data?.skipInvalidIdentities
   })],
-  [WalletMessageType.DELETE_ACCOUNT, async (data) => await handleDeleteAccount(data?.accountId, data?.password)],
+  [WalletMessageType.DELETE_ACCOUNT, async (data) => await handleDeleteAccount(data?.accountId, data?.password, data?.confirmedWalletId)],
   [WalletMessageType.GET_BALANCE, async (data) => await handleGetBalance(data?.address)],
   [WalletMessageType.GET_TOKEN_BALANCES, async (data) => await handleGetTokenBalances(data?.address)],
   [WalletMessageType.ADD_TOKEN, async (data) => await handleAddToken(data?.token)],
@@ -1224,7 +1225,8 @@ const popupHandlers = new Map([
   [WalletMessageType.CUSTODY_GET_SECRET, async (data) => await handleGetCustodySecret(data)],
   [WalletMessageType.CUSTODY_RESTORE_SECRET, async (data) => await handleRestoreCustodySecret(data)],
   [WalletMessageType.CUSTODY_ENABLE, async (data) => await handleEnableCustody(data)],
-  [WalletMessageType.CUSTODY_DISABLE, async (data) => await handleDisableCustody(data)],
+  [WalletMessageType.CUSTODY_DISABLE, async () => await handleDisableCustody()],
+  [WalletMessageType.CUSTODY_DELETE, async (data) => await handleDeleteCustody(data)],
 
   // ==================== 交易 ====================
   [TransactionMessageType.SEND_TRANSACTION, async (data) => await handleSendTransactionMessage(data)],

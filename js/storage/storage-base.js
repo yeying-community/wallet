@@ -5,26 +5,26 @@
 
 import { createStorageError, logError } from '../common/errors/index.js';
 
-const mapMutationQueues = new Map();
+// Serialize read/modify/write operations with multi-map snapshot commits.
+let pendingWrite = Promise.resolve();
+
+export function withStorageWrite(operation) {
+  const current = pendingWrite.then(operation);
+  pendingWrite = current.catch(() => {});
+  return current;
+}
 
 export async function mutateMap(key, mutation) {
-  const previous = mapMutationQueues.get(key) || Promise.resolve();
-  const current = previous.catch(() => {}).then(async () => {
+  return withStorageWrite(async () => {
     const result = await getStorage(key);
-    const map = result[key] && typeof result[key] === 'object' && !Array.isArray(result[key])
-      ? result[key]
-      : {};
-    mutation(map);
-    await setStorage({ [key]: map });
-  });
-  mapMutationQueues.set(key, current);
-  try {
-    await current;
-  } finally {
-    if (mapMutationQueues.get(key) === current) {
-      mapMutationQueues.delete(key);
+    const map = result[key] === undefined ? {} : result[key];
+    if (!map || typeof map !== 'object' || Array.isArray(map)) {
+      throw createStorageError('Invalid storage map: ' + key);
     }
-  }
+    const next = { ...map };
+    mutation(next);
+    await setStorage({ [key]: next });
+  });
 }
 
 /**
@@ -120,7 +120,7 @@ export async function getValue(key, defaultValue = null) {
  */
 export async function setValue(key, value) {
   try {
-    await setStorage({ [key]: value });
+    await withStorageWrite(() => setStorage({ [key]: value }));
   } catch (error) {
     logError('storage-set-value', error);
     throw createStorageError(`Failed to set value for key "${key}"`);
@@ -150,7 +150,7 @@ export async function getMap(key) {
  */
 export async function setMap(key, map) {
   try {
-    await setStorage({ [key]: map });
+    await withStorageWrite(() => setStorage({ [key]: map }));
   } catch (error) {
     logError('storage-set-map', error);
     throw createStorageError(`Failed to set map for key "${key}"`);

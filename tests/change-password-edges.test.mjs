@@ -73,7 +73,10 @@ test('删除唯一账户后钱包自动删除（cascade）', async () => {
   assert.ok(walletsBefore[walletId], '钱包应存在');
 
   // 删唯一账户
-  const del = await ops.handleDeleteAccount(mainId, P);
+  const denied = await ops.handleDeleteAccount(mainId, P);
+  assert.equal(denied.success, false);
+  assert.match(denied.error, /最后一个账户/);
+  const del = await ops.handleDeleteAccount(mainId, P, created.wallet.id);
   assert.equal(del.success, true, '删除应成功');
 
   // 账户应被删
@@ -103,7 +106,7 @@ test('删除多账户钱包的最后一个账户 → 钱包自动删', async () 
   assert.ok(walletsAfterFirst[walletId], '仍剩子账户时钱包应保留');
 
   // 删子账户（现在无账户 → 钱包级联删除）
-  const r2 = await ops.handleDeleteAccount(subId, P);
+  const r2 = await ops.handleDeleteAccount(subId, P, created.wallet.id);
   assert.equal(r2.success, true);
   const walletsAfterLast = (await chrome.storage.local.get('wallets')).wallets || {};
   assert.equal(walletsAfterLast[walletId], undefined, '最后一个账户删后钱包应级联删除');

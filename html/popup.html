@@ -848,6 +848,10 @@
             <label for="custodyRecoveryPassword">托管钱包密码</label>
             <input id="custodyRecoveryPassword" class="input" type="password" autocomplete="current-password" />
           </div>
+          <div class="form-group">
+            <label for="custodyLocalPassword">本机钱包密码</label>
+            <input id="custodyLocalPassword" class="input" type="password" autocomplete="off" placeholder="与托管密码相同可留空" />
+          </div>
         </div>
 
         <!-- 密码 -->
@@ -1819,6 +1823,8 @@
               <button id="custodySyncBtn" class="btn btn-primary btn-small">立即同步</button>
               <button id="custodyConfigBtn" class="btn btn-secondary btn-small">高级设置</button>
             </div>
+            <p class="settings-card-description">关闭托管只会暂停本机自动备份，云端记录仍可恢复。</p>
+            <button id="custodyDeleteBtn" class="btn btn-danger btn-small hidden">删除云端备份</button>
           </div>
       </div>
 
