@@ -120,6 +120,7 @@ class BackupSyncService {
     this._contexts = new Map(); // walletId => { fingerprint, syncKey }
     this._syncInFlight = false;
     this._dirty = false;
+    this._changeVersion = 0;
     this._debounceTimer = null;
     this._unsubscribeStorage = null;
     this._suppressStorageEvents = false;
@@ -164,6 +165,7 @@ class BackupSyncService {
   }
 
   markDirty(reason = 'change') {
+    this._changeVersion++;
     this._dirty = true;
     updateUserSetting(SETTINGS_KEYS.dirty, true).catch(() => {});
     this._schedulePush(reason);
@@ -225,9 +227,13 @@ class BackupSyncService {
     if (!this._dirty) return;
 
     const walletIds = Array.from(this._contexts.keys());
+    if (!walletIds.length) return;
+    const version = this._changeVersion;
+    let allSynchronized = true;
     for (const walletId of walletIds) {
-      await this._syncWallet(walletId, reason);
+      if ((await this._syncWallet(walletId, reason)) === false) allSynchronized = false;
     }
+    if (!allSynchronized || version !== this._changeVersion) return;
 
     this._dirty = false;
     await updateUserSetting(SETTINGS_KEYS.dirty, false).catch(() => {});
@@ -381,17 +387,17 @@ class BackupSyncService {
 
   async _syncWallet(walletId, reason) {
     const context = this._contexts.get(walletId);
-    if (!context) return;
+    if (!context) return false;
 
     // Every PUT, including a deferred push, needs its own validated GET.
     const condition = {};
     const remotePayload = await this._pullRemote(context, reason, condition);
-    if (remotePayload?.rollbackDetected) return;
+    if (remotePayload?.rollbackDetected) return false;
     if (remotePayload) {
       await this._applyRemotePayload(walletId, remotePayload, reason);
     }
 
-    await this._pushWallet(walletId, reason, condition);
+    return this._pushWallet(walletId, reason, condition);
   }
 
   async _pullRemoteIfChanged(reason) {
@@ -438,10 +444,10 @@ class BackupSyncService {
 
   async _pushWallet(walletId, reason, condition) {
     const context = this._contexts.get(walletId);
-    if (!context) return;
+    if (!context) return false;
 
     const payload = await this._buildPayload(walletId, reason);
-    if (!payload) return;
+    if (!payload) return false;
 
     try {
       await this._writeRemote(context, payload, condition);
@@ -452,6 +458,7 @@ class BackupSyncService {
         reason,
         message: '推送远端备份'
       }));
+      return true;
     } catch (error) {
       await this._appendActivityLog(this._buildLogEntry({
         level: 'error',

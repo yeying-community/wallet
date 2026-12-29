@@ -476,6 +476,29 @@ test('远端 payload 时间倒退 → 阻止应用并记录回滚冲突', async 
   assert.equal(settings[0].remoteUpdatedAt, 1000);
 });
 
+test('pushAll 检测到远端版本回退时保留本地待同步状态', async () => {
+  await backupSyncService._prepareContexts('TestPassword123');
+  const context = backupSyncService._contexts.get('w1');
+  backupSyncService._remoteMeta[context.fingerprint] = { maxPayloadUpdatedAt: 2000 };
+  const { encryptObject } = await import('../js/common/crypto/index.js');
+  const body = await encryptObject({
+    version: 2,
+    updatedAt: 1000,
+    accounts: [],
+    contacts: [],
+    networkIds: []
+  }, context.syncKey);
+  fetchResponses.push({ status: 200, headers: { ETag: '"rolled-back"' }, body });
+
+  await ops.updateUserSetting(SETTINGS.dirty, true);
+  backupSyncService._dirty = true;
+  await backupSyncService.pushAll('manual');
+
+  assert.equal(backupSyncService._dirty, true);
+  assert.equal(await ops.getUserSetting(SETTINGS.dirty, false), true);
+  assert.equal(fetchCalls.some(call => call.method === 'PUT'), false);
+});
+
 // ── onLocked 停自动同步并清 context ──
 
 test('onLocked 停止自动同步并清空 _contexts', async () => {
@@ -546,4 +569,25 @@ test('WebDAV 旧版本条件写入失败后不无条件重试', async () => {
   const writes = fetchCalls.filter(call => call.method === 'PUT');
   assert.equal(writes.length, 1);
   assert.equal(writes[0].headers.get('If-Match'), '"v1"');
+});
+
+test('没有已解锁的钱包或上传期间又发生本机修改时保持待同步', async () => {
+  backupSyncService.markDirty('before-unlock');
+  await backupSyncService.pushAll();
+  assert.equal(backupSyncService._dirty, true);
+  await backupSyncService._prepareContexts('TestPassword123');
+  const write = backupSyncService._writeRemote;
+  let uploaded = 0;
+  backupSyncService._writeRemote = async () => {
+    if (++uploaded === 1) backupSyncService.markDirty('during-upload');
+  };
+  try {
+    for (const expected of [true, false]) {
+      fetchResponses.push({ status: 404 });
+      await backupSyncService.pushAll();
+      assert.equal(backupSyncService._dirty, expected);
+      assert.equal(await ops.getUserSetting(SETTINGS.dirty, false), expected);
+    }
+    assert.equal(uploaded, 2);
+  } finally { backupSyncService._writeRemote = write; }
 });

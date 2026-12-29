@@ -87,9 +87,17 @@ export async function clearStorage() {
 /** Replace the complete storage state without interleaving wallet snapshot writes. */
 export async function replaceStorage(items) {
   try {
+    if (!items || typeof items !== 'object' || Array.isArray(items) || !Object.keys(items).length) {
+      throw new Error('Invalid backup data');
+    }
     await withStorageWrite(async () => {
-      await chrome.storage.local.clear();
-      await chrome.storage.local.set(items);
+      const storage = chrome.storage.local;
+      const keys = storage.getKeys ? await storage.getKeys() : Object.keys(await storage.get(null));
+      const obsolete = keys.filter(key => !Object.hasOwn(items, key));
+      // Quota errors must leave the original data available. Never clear
+      // storage before writing, even if that would free up more space.
+      await storage.set(items);
+      if (obsolete.length) await storage.remove(obsolete);
     });
   } catch (error) {
     logError('storage-replace', error);

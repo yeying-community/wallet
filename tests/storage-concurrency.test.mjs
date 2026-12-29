@@ -12,6 +12,9 @@ globalThis.chrome = {
         const list = Array.isArray(keys) ? keys : [keys];
         return Object.fromEntries(list.filter(key => key in data).map(key => [key, structuredClone(data[key])]));
       },
+      async remove(keys) {
+        for (const key of keys) delete data[key];
+      },
       async set(items) {
         await new Promise(resolve => setTimeout(resolve, 5));
         Object.assign(data, structuredClone(items));
@@ -24,7 +27,7 @@ globalThis.chrome = {
   }
 };
 
-const { deleteMapItem, getMap, setMapItem } = await import('../js/storage/storage-base.js');
+const { deleteMapItem, getMap, setMapItem, replaceStorage } = await import('../js/storage/storage-base.js');
 const { updateUserSetting, updateUserSettings, deleteUserSetting, getUserSettings } = await import('../js/storage/settings-storage.js');
 
 test.beforeEach(() => {
@@ -66,4 +69,20 @@ test('并发保存弹窗位置、托管状态和删除旧设置不会丢失其�
   assert.deepEqual(await getUserSettings(), {
     language: 'zh', popupBounds: { width: 380, height: 600 }, custodyEnabled: true, custodyLastBackupAt: 123
   });
+});
+
+test('整库替换拒绝空备份，写入失败不删除旧数据，成功才删除多余键', async () => {
+  const before = { wallets: { original: {} }, accounts: { main: {} }, obsolete: true };
+  Object.assign(data, structuredClone(before));
+  const next = { wallets: { restored: {} }, accounts: { restored: {} } };
+  for (const invalid of [{}, [], 'bad']) await assert.rejects(replaceStorage(invalid), { message: /Invalid backup/ });
+  const storage = chrome.storage.local;
+  const set = storage.set;
+  storage.set = async () => { throw new Error('quota exceeded'); };
+  try {
+    await assert.rejects(replaceStorage(next), { message: /quota exceeded/ });
+    assert.deepEqual(data, before);
+  } finally { storage.set = set; }
+  await replaceStorage(next);
+  assert.deepEqual(data, next);
 });
