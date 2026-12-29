@@ -93,7 +93,7 @@ async function getCustodySettingsForDisplay() {
   // Older releases persisted a restore-only hint after a failed attempt.
   const needsVersionCheck = (settings.enabled && !settings.lastConflict) || settings.lastConflict === VERSION_REQUIRED;
   try {
-    const { account, boundAddress } = await getCustodySigningAccount();
+    const { account, boundAddress } = await getCustodySigningAccount(settings.endpoint);
     const base = await readCustodyBase(normalizeEndpoint(settings.endpoint), account.walletId);
     if (base?.walletId && base.updatedAt && (!base.address || base.address === boundAddress)) {
       settings.backup = { walletId: base.walletId, expectedUpdatedAt: base.updatedAt, address: account.address };
@@ -116,7 +116,7 @@ async function ensureCustodyToken(options = {}) {
   const endpoint = normalizeEndpoint(
     options.endpoint || await getUserSetting('custodyEndpoint', DEFAULT_CUSTODY_ENDPOINT)
   );
-  const { account, boundAddress } = options.signer || await getCustodySigningAccount();
+  const { account, boundAddress } = options.signer || await getCustodySigningAccount(endpoint);
   return await ensureTargetUcanToken({
     endpoint,
     tokenSettingKey: 'custodyUcanToken',
@@ -264,7 +264,7 @@ async function versionedClient(settings, signer, options) {
 async function uploadCustodySnapshot(settings, options, automatic = false) {
   const endpoint = normalizeEndpoint(options.endpoint || settings.endpoint);
   if (!endpoint) throw new Error('托管服务地址未配置');
-  const signer = await getCustodySigningAccount();
+  const signer = await getCustodySigningAccount(endpoint);
   const { account, boundAddress } = signer;
   const snapshot = await readCustodySnapshot(endpoint, account);
   const { fingerprint, base } = snapshot;
@@ -539,21 +539,45 @@ export function resolveIdentityBoundAddress(record, chainKey = 'eip155:1') {
 }
 
 /**
- * Resolve the local account that custody must anchor to: the account whose
- * address matches the selected wallet identity's bound eip155:1 address. This
- * decouples custody from the currently-selected plugin account so backup and
- * node-side recovery (which already uses the identity-bound address) land on the
- * same subject.
+ * Resolve the local account that custody must anchor to. Prefer the selected
+ * Wallet Identity's bound eip155:1 address. When there is no bound address,
+ * retain the address recorded in the wallet's custody baseline across account
+ * switches and sub-account creation. This keeps subsequent backup writes and
+ * recovery authorization on the same subject.
  */
-export async function getCustodySigningAccount() {
+export async function getCustodySigningAccount(endpointOverride) {
   // A missing bound account or failed storage read must never redirect
   // a write or delete to the account currently selected in the popup.
   const { identity, accounts, selectedAccountId } = await readCustodySelection();
-  const boundAddress = identity && resolveIdentityBoundAddress(identity);
-  const account = boundAddress
+  let boundAddress = identity && resolveIdentityBoundAddress(identity);
+  let account = boundAddress
     ? Object.values(accounts).find(item => item?.address &&
       compareAddresses(item.address, boundAddress, item.namespace || 'eip155'))
     : accounts[selectedAccountId];
+  // Without a Wallet Identity account credential, the selected account is the
+  // initial custody anchor. Account-management actions can select a newly
+  // derived address. Keep using the address already recorded with this local
+  // wallet's cloud baseline so a normal account addition does not invalidate
+  // the version or move UCAN signing to another address.
+  if (!identity || !boundAddress) {
+    const selected = accounts[selectedAccountId];
+    if (selected?.walletId) {
+      const endpoint = normalizeEndpoint(
+        endpointOverride || await getUserSetting('custodyEndpoint', DEFAULT_CUSTODY_ENDPOINT)
+      );
+      const base = await readCustodyBase(endpoint, selected.walletId);
+      if (base?.address) {
+        const anchor = Object.values(accounts).find(item =>
+          item?.walletId === selected.walletId && item?.address &&
+          compareAddresses(item.address, base.address, item.namespace || 'eip155')
+        );
+        if (anchor) {
+          account = anchor;
+          boundAddress = anchor.address;
+        }
+      }
+    }
+  }
   if (!account?.id || !account?.address || !account.walletId) {
     throw new Error('未找到当前账户');
   }
@@ -695,7 +719,7 @@ export async function handleDeleteCustody(options = {}) {
   try {
     const settings = await getCustodySettingsRaw();
     const endpoint = normalizeEndpoint(options.endpoint || settings.endpoint);
-    const signer = await getCustodySigningAccount();
+    const signer = await getCustodySigningAccount(endpoint);
     const localWalletId = signer.account.walletId;
     const base = await readCustodyBase(endpoint, localWalletId);
     if (!base?.updatedAt || !base.walletId ||
