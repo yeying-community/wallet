@@ -19,7 +19,7 @@ const LEGACY_IDENTITY_PASSWORD = 'Identity-Old-456';
 // Hardhat 公开测试向量(公链尽人皆知,无真实资产)
 const TEST_PRIVKEY_0 = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
 const { createHDWallet, importHDWallet, deriveSubAccount, deriveTronSubAccount, getWalletMnemonic, getAccountPrivateKey, importTronPrivateKeyWallet } = await import('../js/background/vault.js');
-const { handleExportAccountsFile, handleImportAccountsFile } = await import('../js/background/operations/wallet.js');
+const { handleExportAccountsFile, handleImportAccountsFile, handleImportTronHDWallet } = await import('../js/background/operations/wallet.js');
 const { saveWallet, saveAccount, getAccountList, getWallets, clearAllData } = await import('../js/storage/index.js');
 const { createWalletIdentity } = await import('../js/common/identity/identity-document.js');
 const { encryptObject, decryptObject } = await import('../js/common/crypto/index.js');
@@ -657,4 +657,57 @@ test('同一备份重复包含钱包时只恢复一份且账户不重复', async
   assert.equal(Object.keys(await getWallets()).length, 1);
   assert.equal((await getAccountList()).length, 2);
   assert.deepEqual((await getAccountList()).map(item => item.index).sort(), [0, 1]);
+});
+
+test('稀疏备份恢复到相同助记词的现有钱包时按派生路径补齐', async () => {
+  await clearAllData();
+  const mnemonic = 'test test test test test test test test test test test junk';
+  const source = await importHDWallet('Source', mnemonic, PASSWORD);
+  const sourceThird = await deriveSubAccount(source.wallet, 2, 'Source third', PASSWORD);
+  await saveWallet({ ...source.wallet, accountCount: 2 });
+  await saveAccount(source.mainAccount);
+  await saveAccount(sourceThird);
+  const { file } = await handleExportAccountsFile(PASSWORD, '', { walletId: source.wallet.id });
+  const payload = await decryptObject(file.ciphertext, PASSWORD);
+  payload.wallets[0].accounts = payload.wallets[0].accounts.filter(item => item.index === 2);
+  payload.selectedAddress = sourceThird.address;
+
+  await clearAllData();
+  const local = await importHDWallet('Existing', mnemonic, PASSWORD);
+  await saveWallet(local.wallet);
+  await saveAccount(local.mainAccount);
+
+  const result = await handleImportAccountsFile({
+    ...file,
+    ciphertext: await encryptObject(payload, PASSWORD)
+  }, PASSWORD);
+  assert.equal(result.success, true, result.error);
+  assert.equal(Object.keys(await getWallets()).length, 1);
+  const accounts = await getAccountList();
+  assert.deepEqual(accounts.map(item => item.index).sort(), [0, 2]);
+  assert.equal(accounts.find(item => item.index === 2).address, sourceThird.address);
+  const selected = await chrome.storage.local.get('current_account_id');
+  assert.equal(accounts.find(item => item.id === selected.current_account_id)?.index, 2);
+});
+
+test('相同助记词但不同链的钱包不会被稀疏恢复合并', async () => {
+  await clearAllData();
+  const mnemonic = 'test test test test test test test test test test test junk';
+  const source = await importHDWallet('EVM source', mnemonic, PASSWORD);
+  const sourceSubAccount = await deriveSubAccount(source.wallet, 2, 'EVM third', PASSWORD);
+  await saveWallet({ ...source.wallet, accountCount: 1 });
+  await saveAccount(sourceSubAccount);
+  const { file } = await handleExportAccountsFile(PASSWORD, '', { walletId: source.wallet.id });
+
+  await clearAllData();
+  const localTron = await handleImportTronHDWallet('Existing Tron', mnemonic, PASSWORD);
+  assert.equal(localTron.success, true, localTron.error);
+  const result = await handleImportAccountsFile(file, PASSWORD);
+
+  assert.equal(result.success, true, result.error);
+  assert.equal(Object.keys(await getWallets()).length, 2);
+  const accounts = await getAccountList();
+  assert.equal(accounts.length, 2);
+  assert.equal(accounts.find(item => item.namespace === 'tron')?.walletId, localTron.wallet.id);
+  assert.equal(accounts.find(item => item.namespace === 'eip155')?.walletId === localTron.wallet.id, false);
 });

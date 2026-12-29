@@ -1428,8 +1428,38 @@ export async function planWalletRestore(snapshot, source, password) {
     : await deriveSubAccountByNamespace(preview.wallet, first.index, first, password);
   if (!firstAccount) throw new Error('无法恢复账户');
   const match = find(firstAccount);
-  const wallet = match ? snapshot.wallets[match.walletId] : preview.wallet;
-  if (match) {
+  let matchingWallet = match ? snapshot.wallets[match.walletId] : null;
+  if (!match && hd) {
+    const phrase = normalizeMnemonicForComparison(source.mnemonic);
+    const scopes = rows.map(row => ({
+      namespace: row.namespace || 'eip155',
+      chainKey: row.chainKey || '',
+      derivationPath: row.derivationPath || ''
+    }));
+    const candidates = [];
+    for (const candidate of Object.values(snapshot.wallets)) {
+      if (candidate?.type !== WALLET_TYPE.HD) continue;
+      const localAccounts = Object.values(snapshot.accounts).filter(item => item.walletId === candidate.id);
+      const sharesAccountScope = localAccounts.some(local => scopes.some(scope =>
+        (local.namespace || 'eip155') === scope.namespace &&
+        (!scope.chainKey || local.chainKey === scope.chainKey) &&
+        (!scope.derivationPath || !local.derivationPath ||
+          normalizeDerivationPathFamily(local.derivationPath) === normalizeDerivationPathFamily(scope.derivationPath))));
+      if (!sharesAccountScope) continue;
+      try {
+        if (normalizeMnemonicForComparison(await getWalletMnemonic(candidate, password)) === phrase) {
+          candidates.push(candidate);
+        }
+      } catch {
+        // A wallet whose seed cannot be verified with the current password is
+        // never a merge candidate. Its records remain untouched.
+      }
+    }
+    if (candidates.length > 1) throw new Error('本机存在多个相同助记词钱包，已停止自动合并');
+    matchingWallet = candidates[0] || null;
+  }
+  const wallet = matchingWallet || preview.wallet;
+  if (matchingWallet) {
     if (wallet.type !== source.type || (hd && normalizeMnemonicForComparison(await getWalletMnemonic(wallet, password)) !==
         normalizeMnemonicForComparison(source.mnemonic))) throw new Error('已有账户的钱包来源不一致');
   } else {
@@ -1474,7 +1504,7 @@ export async function planWalletRestore(snapshot, source, password) {
     imported++;
   }
   wallet.accountCount = local.length + imported;
-  return { success: true, wallet, account: restored[0], restored, reused: Boolean(match), imported, skipped: rows.length - imported };
+  return { success: true, wallet, account: restored[0], restored, reused: Boolean(matchingWallet), imported, skipped: rows.length - imported };
 }
 
 export async function planIdentityRestore(snapshot, identity, keys, password) {
@@ -1535,6 +1565,10 @@ export async function planIdentityRestore(snapshot, identity, keys, password) {
 
 function normalizeMnemonicForComparison(mnemonic) {
   return String(mnemonic || '').trim().split(/\s+/).filter(Boolean).join(' ').toLowerCase();
+}
+
+function normalizeDerivationPathFamily(path) {
+  return String(path || '').trim().replace(/\/\d+'?$/, '/*');
 }
 
 export async function handleImportAccountsFile(file, localPassword, options = {}) {
