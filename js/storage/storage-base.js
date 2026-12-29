@@ -4,6 +4,7 @@
  */
 
 import { createStorageError, logError } from '../common/errors/index.js';
+import { WalletStorageKeys, IdentityStorageKeys } from './storage-keys.js';
 
 // Serialize read/modify/write operations with multi-map snapshot commits.
 let pendingWrite = Promise.resolve();
@@ -120,7 +121,13 @@ export async function getValue(key, defaultValue = null) {
  */
 export async function setValue(key, value) {
   try {
-    await withStorageWrite(() => setStorage({ [key]: value }));
+    // Only selections race with a wallet snapshot. Pending approvals must
+    // start persisting immediately, before the service worker can suspend.
+    if (key === WalletStorageKeys.SELECTED_ACCOUNT_ID || key === IdentityStorageKeys.SELECTED_IDENTITY) {
+      await withStorageWrite(() => setStorage({ [key]: value }));
+    } else {
+      await setStorage({ [key]: value });
+    }
   } catch (error) {
     logError('storage-set-value', error);
     throw createStorageError(`Failed to set value for key "${key}"`);
