@@ -78,6 +78,7 @@ test.beforeEach(async () => {
     pump.stop?.();
   }
   mpcService._wireSessionPumps.clear();
+  mpcService._waitingForSigningParties.clear();
   resetMpcTssEngineForTests();
 });
 
@@ -2038,4 +2039,64 @@ test('a subscription that closes before opening resolves is not registered as ru
     mpcService._ensureCoordinatorToken = originalEnsure;
     mpcService._coordinator.openSessionStream = originalOpen;
   }
+});
+
+test('first 2-of-3 joiner starts signing when the other member sends its first round', async t => {
+  const sessionId = 'threshold-session';
+  const walletId = 'threshold-wallet';
+  const requestId = 'threshold-request';
+  const participants = ['0x1111', '0x2222', '0x3333'];
+  const membership = { threshold: 2, participants, shareVersion: 1, keyVersion: 1 };
+  await saveMpcSession({ ...membership, id: sessionId, walletId, type: 'keygen', status: 'active' });
+  await saveMpcWallet({ ...membership, id: walletId, keygenSessionId: sessionId, status: 'active' });
+  await saveMpcKeyShare({
+    id: 'threshold-share', walletId, sessionId, participantId: participants[0], participantIndex: 0,
+    completeKeyShare: { complete: 'fixture' }, keyVersion: 1, shareVersion: 1
+  });
+  const request = { id: requestId, sessionId, walletId, status: 'pending', payload: { messageHex: '0x01' } };
+  await saveMpcSignRequest(request);
+  mpcService._deviceKeys = {};
+  t.mock.method(mpcService, '_resolveLocalParticipantId', async () => participants[0]);
+  t.mock.method(mpcService, '_ensureCoordinatorToken', async () => {});
+  t.mock.method(mpcService, '_createCoordinatorActionSignature', async () => ({}));
+  let approvals = [participants[0]];
+  const join = t.mock.method(mpcService._coordinator, 'joinSignRequest', async () => ({ approvals }));
+  const start = t.mock.method(mpcService, 'startWireSession', async () => ({}));
+  const tick = t.mock.method(mpcService, 'tickWireSession', async () => ({ messages: [], outputs: [] }));
+  const pump = t.mock.method(mpcService, '_startWireSessionPump', () => {});
+  const message = { envelope: {
+    engine: 'cggmp24', session_id: sessionId, request_id: requestId, protocol: 'sign', sender_index: 2
+  } };
+  await mpcService.processPendingWireSignRequests({ requestId, syncRemote: false });
+  assert.equal(join.mock.callCount(), 1);
+  assert.equal(start.mock.callCount(), 0);
+  // A message alone cannot replace a missing approval.
+  await mpcService._tickWireSessionForStreamMessage(sessionId, message);
+  assert.equal(start.mock.callCount(), 0);
+  assert.equal(tick.mock.callCount(), 0);
+  assert.equal(pump.mock.callCount(), 0);
+  approvals = [participants[0], participants[2]];
+  await mpcService._tickWireSessionForStreamMessage(sessionId, message);
+  assert.equal(start.mock.callCount(), 1);
+  assert.deepEqual(start.mock.calls[0].arguments[0].parties, [0, 2]);
+  assert.equal(tick.mock.callCount(), 1);
+  assert.equal(pump.mock.callCount(), 1);
+  await saveMpcSignRequest({ ...request, status: 'completed' });
+  await mpcService._tickWireSessionForStreamMessage(sessionId, message);
+  assert.equal(start.mock.callCount(), 1);
+  assert.equal(tick.mock.callCount(), 1);
+});
+
+test('locking the wallet discards any outstanding partial signing roster', async t => {
+  const participants = ['0x1111', '0x2222', '0x3333'];
+  const request = { id: 'waiting-before-lock' };
+  mpcService._deviceKeys = {};
+  t.mock.method(mpcService, '_ensureCoordinatorToken', async () => {});
+  t.mock.method(mpcService, '_createCoordinatorActionSignature', async () => ({}));
+  t.mock.method(mpcService._coordinator, 'joinSignRequest', async () => ({ approvals: [participants[0]] }));
+  const wallet = { participants, threshold: 2 };
+  assert.equal(await mpcService.resolveSigningParties(wallet, request, 0), null);
+  assert.equal(mpcService._waitingForSigningParties.has(request.id), true);
+  await mpcService.onLocked();
+  assert.equal(mpcService._waitingForSigningParties.has(request.id), false);
 });
