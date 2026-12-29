@@ -711,3 +711,57 @@ test('相同助记词但不同链的钱包不会被稀疏恢复合并', async ()
   assert.equal(accounts.find(item => item.namespace === 'tron')?.walletId, localTron.wallet.id);
   assert.equal(accounts.find(item => item.namespace === 'eip155')?.walletId === localTron.wallet.id, false);
 });
+
+test('旧文件缺少本机凭证时提示差异，不切换身份服务或改变同步版本', async () => {
+  const { wallet, mainAccount } = await seedSnapshot();
+  const data = chrome.storage.local._data;
+  const [identityId] = Object.keys(data.wallet_identities);
+  data.current_account_id = mainAccount.id;
+  data.selected_wallet_identity_id = identityId;
+  data.custody_bases = { [JSON.stringify(['fixture', wallet.id])]: { updatedAt: 'v2', digest: 'local' } };
+  const identity = data.wallet_identities[identityId];
+  identity.credentials = [{ credential: 'shared', label: 'original' }];
+  const { file } = await handleExportAccountsFile(PASSWORD, 'http://localhost:8100');
+  identity.credentials.unshift({ jwt: 'local-only' });
+  const before = contents();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await handleImportAccountsFile(file, PASSWORD);
+    assert.equal(result.success, true, result.error);
+    assert.match(result.warnings.join(' '), /已保留本机资料/);
+    assert.equal(result.identityEndpoint, undefined);
+    assert.deepEqual(contents(), before);
+  }
+  data.wallet_identities[identityId].credentials = [{ credential: 'shared', label: 'local' }];
+  const modified = contents();
+  const result = await handleImportAccountsFile(file, PASSWORD);
+  assert.equal(result.success, true, result.error);
+  assert.match(result.warnings.join(' '), /已保留本机资料/);
+  assert.deepEqual(contents(), modified);
+});
+
+test('只剩子账户的设备从另一台设备补回主账户，保留本机钱包 ID 和密码', async () => {
+  await clearAllData();
+  const mnemonic = 'test test test test test test test test test test test junk';
+  const source = await importHDWallet('Source', mnemonic, PASSWORD);
+  await saveWallet(source.wallet);
+  await saveAccount(source.mainAccount);
+  const { file } = await handleExportAccountsFile(PASSWORD);
+  await clearAllData();
+  const target = await importHDWallet('Local', mnemonic, LOCAL_PASSWORD);
+  const child = await deriveSubAccount(target.wallet, 2, 'Third', LOCAL_PASSWORD);
+  await saveWallet(target.wallet);
+  await saveAccount(child);
+  for (const imported of [1, 0]) {
+    const restored = await handleImportAccountsFile(file, LOCAL_PASSWORD, { backupPassword: PASSWORD });
+    assert.equal(restored.success, true, restored.error);
+    assert.equal(restored.imported, imported);
+    assert.deepEqual(Object.keys(await getWallets()), [target.wallet.id]);
+    const rows = await getAccountList();
+    assert.deepEqual(rows.map(a => a.index).sort(), [0, 2]);
+    const main = rows.find(a => a.index === 0);
+    assert.equal(main.id, target.mainAccount.id);
+    assert.equal(main.walletId, target.wallet.id);
+    assert.equal(main.address, source.mainAccount.address);
+    assert.equal(await getAccountPrivateKey(main, LOCAL_PASSWORD), await getAccountPrivateKey(source.mainAccount, PASSWORD));
+  }
+});

@@ -11,6 +11,7 @@ import { state } from '../state.js';
 import { ed25519KeypairFromSecp256k1Hex } from '../../chain/adapters/solana/ed25519-keypair.js';
 import {
   createHDWallet,
+  generateAccountId,
   importHDWallet,
   importPrivateKeyWallet,
   deriveSubAccount,
@@ -1475,6 +1476,12 @@ export async function planWalletRestore(snapshot, source, password) {
       : await deriveSubAccountByNamespace(wallet, meta.index, meta, password);
     if (!derived) throw new Error('无法恢复账户');
     const account = storedAccount(derived);
+    if (meta.index === 0 && matchingWallet) {
+      // The preview was imported under a temporary wallet ID. A local HD
+      // wallet may have retained only its children after deleting index 0.
+      account.walletId = wallet.id;
+      account.id = generateAccountId(wallet.id, 0);
+    }
     if ((!meta.address && !source.legacy) ||
         (meta.address && !compareAddresses(meta.address, account.address, account.namespace)) ||
         (meta.chainKey && meta.chainKey !== account.chainKey) ||
@@ -1532,13 +1539,19 @@ export async function planIdentityRestore(snapshot, identity, keys, password) {
     const record = { ...profile, ...localProfile };
     const remoteCredentials = Array.isArray(profile.credentials) ? profile.credentials : [];
     const localCredentials = Array.isArray(localProfile.credentials) ? localProfile.credentials : [];
-    const credentials = new Map();
-    for (const item of [...remoteCredentials, ...localCredentials]) {
+    const credentialKey = item => {
       const token = item?.credential || item?.jwt || (typeof item === 'string' ? item : '');
-      const key = typeof token === 'string' && token ? token : canonicalize(item);
-      credentials.set(key, item);
-    }
-    record.credentials = Array.from(credentials.values());
+      return typeof token === 'string' && token ? 'token:' + token : 'record:' + canonicalize(item);
+    };
+    const remoteByKey = new Map(remoteCredentials.map(item => [credentialKey(item), item]));
+    const preservedCredentials = localCredentials.some(item => {
+      const key = credentialKey(item);
+      return !remoteByKey.has(key) || canonicalize(remoteByKey.get(key)) !== canonicalize(item);
+    });
+    // Keep local order and metadata. Only append records missing from this
+    // device, so a repeated import does not invalidate the custody digest.
+    for (const item of localCredentials) remoteByKey.delete(credentialKey(item));
+    if (remoteByKey.size) record.credentials = [...localCredentials, ...remoteByKey.values()];
     try {
       validateIdentityDocument(record.document);
     } catch {
@@ -1550,7 +1563,7 @@ export async function planIdentityRestore(snapshot, identity, keys, password) {
     const comparableRemote = { ...profile };
     delete comparableLocal.credentials;
     delete comparableRemote.credentials;
-    const preserved = Object.keys(comparableLocal).some(key =>
+    const preserved = preservedCredentials || Object.keys(comparableLocal).some(key =>
       Object.hasOwn(comparableRemote, key) && canonicalize(comparableLocal[key]) !== canonicalize(comparableRemote[key]));
     const comparableRecord = { ...record };
     delete comparableRecord.encryptedKeyMaterial;
